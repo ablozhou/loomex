@@ -1,0 +1,4 @@
+[paths]
+agents = ["agents"]
+flows = ["flows"]
+prompts = ["prompts"]

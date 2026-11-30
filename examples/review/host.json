@@ -1,0 +1,14 @@
+{
+  "grants": {"review": {"children": ["change-review", "incident-review"]}},
+  "users": {
+    "local": {
+      "active": "B",
+      "grants": ["B"],
+      "items": [
+        {"slot": "work_context", "scopes": ["A"], "revision": "a1", "text": "A uses a legacy report template."},
+        {"slot": "work_context", "scopes": ["B"], "revision": "b1", "text": "B stages changes in Vancouver."},
+        {"slot": "personal_preferences", "scopes": ["personal"], "revision": "p1", "text": "Keep reports concise."}
+      ]
+    }
+  }
+}

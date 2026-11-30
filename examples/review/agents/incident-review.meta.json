@@ -1,0 +1,8 @@
+{
+  "agent": {
+    "id": "incident-review",
+    "description": "Investigate a failure that has already happened using its symptoms and timeline."
+  },
+  "bindings": {"steps": {"review": "prompts/review.agent.md#incident"}},
+  "context": {"required": ["work_context"], "optional": ["personal_preferences"]}
+}

@@ -1,0 +1,272 @@
+"""Local execution for trusted Python flows."""
+
+import contextvars
+import json
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from jsonschema import Draft202012Validator, SchemaError, ValidationError
+
+from .errors import LoomexError
+from .loader import Project, TOKEN
+
+
+def json_value(value, code):
+    try:
+        encoded = json.dumps(value, allow_nan=False)
+        normalized = json.loads(encoded)
+        if normalized != value:
+            raise ValueError("use JSON types and string object keys")
+        return normalized
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise LoomexError(code, f"Invalid JSON value: {exc}") from exc
+
+
+def validate(value, schema, code):
+    if schema is not None:
+        try:
+            Draft202012Validator.check_schema(schema)
+            Draft202012Validator(schema).validate(value)
+        except (SchemaError, ValidationError) as exc:
+            raise LoomexError(code, exc.message) from exc
+    return value
+
+
+def as_object(value):
+    result = json_value(value, "invalid_input")
+    if not isinstance(result, dict):
+        raise LoomexError("invalid_input", "Expected an input object")
+    return result
+
+
+class LocalContext:
+    """Trusted application state, indexed by principal and tagged by scope."""
+
+    def __init__(self, users=None):
+        self.users = users if users is not None else {}
+
+    def current(self, principal):
+        return self.users.get(principal, {}).get("active")
+
+    def authorized(self, principal, scope):
+        return scope is None or scope in self.users.get(principal, {}).get("grants", [])
+
+    def resolve(self, principal, scope, slots, as_of):
+        user = self.users.get(principal, {})
+        eligible = {"personal"}
+        if scope and self.authorized(principal, scope):
+            eligible.add(scope)
+        result = {}
+        for item in user.get("items", []):
+            tags = item.get("scopes")
+            if (item.get("slot") in slots and item.get("revision") and isinstance(tags, list)
+                    and tags and all(isinstance(t, str) and t for t in tags) and set(tags) <= eligible):
+                result.setdefault(item["slot"], []).append(deepcopy(item))
+        return result
+
+
+@dataclass
+class Run:
+    principal: str
+    scope: str | None
+    session: str
+    trace: str
+    as_of: str
+    remaining: int
+    slots: dict
+
+
+@dataclass
+class Frame:
+    runtime: object
+    run: Run
+    agent: object
+    depth: int
+    context: dict
+
+
+_frame = contextvars.ContextVar("loomex_frame")
+
+
+class Meta:
+    @property
+    def params(self):
+        return deepcopy(_frame.get().agent.params)
+
+
+meta = Meta()
+
+
+class Runtime:
+    def __init__(self, project, model, *, grants=None, context=None, tools=None, approval=None,
+                 max_host_calls=100, max_call_depth=12, trace=None):
+        self.project = project if isinstance(project, Project) else Project(project)
+        self.model = model
+        self.grants = grants if grants is not None else {}
+        self.context = context if context is not None else LocalContext()
+        self.tools = tools or {}
+        self.approval = approval
+        if max_host_calls < 1 or max_call_depth < 0:
+            raise ValueError("Invalid execution limits")
+        self.max_host_calls = max_host_calls
+        self.max_call_depth = max_call_depth
+        self.trace = trace
+
+    def log(self, frame, event, **data):
+        if self.trace:
+            self.trace(dict(event=event, agent=frame.agent.id, trace_id=frame.run.trace,
+                            depth=frame.depth, **data))
+
+    def check_scope(self, run):
+        if not self.context.authorized(run.principal, run.scope):
+            raise LoomexError("permission_denied", "Workspace access denied")
+
+    async def run(self, agent_id, inputs, *, principal="local", scope=None, session=None):
+        """Execute an agent run for the given principal and return its JSON output."""
+        if not isinstance(principal, str) or not principal:
+            raise LoomexError("invalid_input", "Principal must be a nonempty string")
+        if agent_id not in self.project.agents:
+            raise LoomexError("unknown_agent", str(agent_id))
+        if scope is None:
+            scope = self.context.current(principal)
+        now = datetime.now(timezone.utc).isoformat()
+        run = Run(principal, scope, session or uuid4().hex, uuid4().hex, now, self.max_host_calls, {})
+        self.check_scope(run)
+        agent = self.project.agents[agent_id]
+        slots = set()
+        seen = set()
+        pending = [agent]
+        while pending:
+            current = pending.pop()
+            if current.id in seen:
+                continue
+            seen.add(current.id)
+            slots.update(current.required + current.optional)
+            allowed = self.allowed(current, "children")
+            pending.extend(self.project.agents[i] for i in allowed)
+        run.slots = deepcopy(self.context.resolve(principal, scope, slots, now))
+        return await self.invoke(agent, inputs, run, 0)
+
+    def allowed(self, agent, kind):
+        declared = agent.children if kind == "children" else agent.tools
+        return set(declared).intersection(self.grants.get(agent.id, {}).get(kind, []))
+
+    async def invoke(self, agent, inputs, run, depth):
+        self.check_scope(run)
+        inputs = validate(as_object(inputs), agent.contracts.get("input"), "invalid_input")
+        missing = [k for k in agent.required if not run.slots.get(k)]
+        if missing:
+            raise LoomexError("context_required", f"{agent.id} needs {', '.join(missing)}")
+        context = {k: run.slots[k] for k in agent.required + agent.optional if k in run.slots}
+        frame = Frame(self, run, agent, depth, context)
+        token = _frame.set(frame)
+        try:
+            self.log(frame, "enter", revision=agent.revision, scope=run.scope, as_of=run.as_of,
+                     context_revisions={k: [i["revision"] for i in v] for k, v in context.items()})
+            if agent.code is None:
+                value = await ask(agent.entry, inputs, schema=agent.contracts.get("output"))
+            else:
+                namespace = {"__name__": "loomex_flow", "__file__": str(agent.flow)}
+                try:
+                    exec(agent.code, namespace)
+                    value = await namespace["run"](inputs)
+                except LoomexError:
+                    raise
+                except Exception as exc:
+                    raise LoomexError("flow_error", f"{agent.id}: {exc}") from exc
+            self.check_scope(run)
+            result = validate(json_value(value, "invalid_output"), agent.contracts.get("output"), "invalid_output")
+            self.log(frame, "return")
+            return result
+        finally:
+            _frame.reset(token)
+
+
+def dispatch(verb, **detail):
+    frame = _frame.get()
+    frame.runtime.check_scope(frame.run)
+    if frame.run.remaining <= 0:
+        raise LoomexError("budget_exceeded", "Host call budget exhausted")
+    frame.run.remaining -= 1
+    frame.runtime.log(frame, verb, **detail)
+    return frame
+
+
+def route_schema(candidates):
+    def choice(name, rule):
+        return {"type": "object", "required": [name], "additionalProperties": False,
+                "properties": {name: rule}}
+
+    choices = [choice("question", {"type": "string", "minLength": 1, "pattern": r"\S"})]
+    if candidates:
+        choices.append(choice("agent", {"enum": sorted(candidates)}))
+    return {"oneOf": choices}
+
+
+async def ask(step, variables, schema=None, *, candidates=None):
+    frame = dispatch("ask", step=step)
+    agent, run = frame.agent, frame.run
+    if step not in agent.steps:
+        raise LoomexError("unknown_step", f"{agent.id}: {step}")
+    values = as_object(variables)
+    system = dict(AGENT_ID=agent.id, AGENT_VERSION=agent.version, SESSION_ID=run.session,
+                  TRACE_ID=run.trace, STEP_NAME=step, TIMESTAMP=run.as_of, RETRY_COUNT=0)
+
+    def substitute(match):
+        key = match.group(1)
+        if key == "$":
+            return "$"
+        source = system if key.isupper() else values
+        if key not in source:
+            raise LoomexError("invalid_input", f"Missing prompt variable {key}")
+        value = source[key]
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+    request = dict(agent=agent.id, step=step, prompt=TOKEN.sub(substitute, agent.steps[step]),
+                   context=deepcopy(frame.context))
+    if candidates is not None:
+        if schema is not None or not isinstance(candidates, (list, tuple)) or not all(isinstance(i, str) for i in candidates):
+            raise LoomexError("invalid_input", "Routing requires candidate IDs and owns its result schema")
+        available = frame.runtime.allowed(agent, "children").intersection(candidates)
+        if not available:
+            raise LoomexError("permission_denied", "No eligible candidate")
+        request["candidates"] = {i: frame.runtime.project.agents[i].description for i in sorted(available)}
+        schema = route_schema(available)
+    request["schema"] = deepcopy(schema)
+    response = await frame.runtime.model(request)
+    frame.runtime.check_scope(run)
+    return validate(json_value(response, "invalid_output"), schema, "invalid_output")
+
+
+async def call(agent_id, inputs, schema=None):
+    """Invoke an authorized child agent and return its validated JSON result."""
+    frame = dispatch("call", target=agent_id)
+    if not isinstance(agent_id, str) or agent_id not in frame.runtime.allowed(frame.agent, "children"):
+        raise LoomexError("permission_denied", f"Child unavailable: {agent_id}")
+    if frame.depth >= frame.runtime.max_call_depth:
+        raise LoomexError("budget_exceeded", "Call depth exceeded")
+    result = await frame.runtime.invoke(frame.runtime.project.agents[agent_id], inputs, frame.run, frame.depth + 1)
+    return validate(result, schema, "invalid_output")
+
+
+async def tool(uri, params):
+    """Invoke an authorized host-registered async tool handler."""
+    frame = dispatch("tool", uri=uri)
+    if not isinstance(uri, str) or uri not in frame.runtime.allowed(frame.agent, "tools") or uri not in frame.runtime.tools:
+        raise LoomexError("permission_denied", f"Tool unavailable: {uri}")
+    value = await frame.runtime.tools[uri](as_object(params))
+    frame.runtime.check_scope(frame.run)
+    return json_value(value, "invalid_output")
+
+
+async def approve(payload):
+    frame = dispatch("approve")
+    if frame.runtime.approval is None:
+        raise LoomexError("approval_unavailable", "No approval handler configured")
+    decision = await frame.runtime.approval(as_object(payload))
+    frame.runtime.check_scope(frame.run)
+    if not isinstance(decision, bool):
+        raise LoomexError("invalid_output", "Approval must return a boolean")
+    return decision
