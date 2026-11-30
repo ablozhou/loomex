@@ -1,0 +1,10 @@
+[
+  {
+    "agent": "summarize",
+    "step": "summarize",
+    "result": {
+      "summary": "Loomex decouples agent manifests, Markdown prompts, and native control flow for lightweight multi-agent orchestration.",
+      "keywords": ["loomex", "orchestration", "decoupling"]
+    }
+  }
+]

@@ -35,9 +35,9 @@ The optional project file `loomex.toml` configures discovery. Each path is relat
 
 ```toml
 [paths]
-agents = ["agents"]
+meta = ["meta"]
 flows = ["flows", "shared/flows"]
-prompts = ["prompts", "shared/prompts"]
+agents = ["agents", "shared/agents"]
 ```
 
 1. Index published `*.meta.toml`, `*.meta.yaml`, and `*.meta.json` under agent roots by ID. Duplicate IDs or multiple meta formats for the same stem in a directory are errors. All three formats decode to the same AgentMeta fields and defaults.
@@ -58,8 +58,8 @@ version = "1.0.0"
 flow = "flows/report.py"
 
 [bindings.steps]
-draft = "prompts/report.agent.md#draft"
-polish = "shared/prompts/style.agent.md#edit"
+draft = "agents/report.agent.md#draft"
+polish = "shared/agents/style.agent.md#edit"
 
 [context]
 required = ["work_context"]
@@ -88,7 +88,7 @@ At ingestion, tag historical messages, summaries, retrieval hits and tool result
 
 A new task turn starts a new run. A response to an outstanding approval is associated with its existing run. When a user leaves A, the application closes the effective A affiliation. While unemployed, `work_context` can be unavailable. After joining B, the next run in that same chat resolves B. Only separately eligible personal preferences carry over. Trace the evaluation time, agent release, parameter revision, scope IDs and context revision references so a historical decision retains its original basis.
 
-For an eligibility flow, the birth date and evaluation date are inputs. The parameter `meta.params.min_age` can hold an organization-specific threshold bound at run start. A birthday changes the outcome on the next evaluation. A policy edit changes the threshold revision. If a product promises a birthday notification, its scheduler triggers a new evaluation.
+For an eligibility flow, the birth date and evaluation date are inputs. The parameter `flow.params["min_age"]` can hold an organization-specific threshold bound at run start. A birthday changes the outcome on the next evaluation. A policy edit changes the threshold revision. If a product promises a birthday notification, its scheduler triggers a new evaluation.
 
 ---
 
@@ -100,13 +100,13 @@ To support Python, TypeScript/JS, and Lua interchangeably without duplicating or
 
 | Primitive | Request Semantics | Host-Side Enforcement |
 | :--- | :--- | :--- |
-| `ask(step, variables, schema=None, *, candidates=None)` | Render the bound step and call an async model adapter with eligible context. | Validate JSON replies against the supplied Draft 2020-12 schema. Routing constructs its own schema. |
-| `call(agent_id, inputs, schema=None)` | Invoke a child and return its result. | Enforce declared and deployment-granted targets, input/output schemas and call depth. |
-| `tool(uri, params)` | Invoke a host-registered async handler. | Require both grant and declaration and a registered handler. |
-| `approve(payload)` | Await a configured handler, or CLI confirmation with `--interactive`. | Require a boolean result. A missing handler raises `approval_unavailable`. |
-| `meta.params` | Read the manifest parameters for the loaded release. | Return a detached copy on each access. |
+| `flow.ask(step, variables, schema=None, *, candidates=None)` | Render the bound step and call an async model adapter with eligible context. | Validate JSON replies against the supplied Draft 2020-12 schema. Routing constructs its own schema. |
+| `flow.call(agent_id, inputs, schema=None)` | Invoke a child and return its result. | Enforce declared and deployment-granted targets, input/output schemas and call depth. |
+| `flow.tool(uri, params)` | Invoke a host-registered async handler. | Require both grant and declaration and a registered handler. |
+| `flow.approve(payload)` | Await a configured handler, or CLI confirmation with `--interactive`. | Require a boolean result. A missing handler raises `approval_unavailable`. |
+| `flow.params` | Read the manifest parameters for the loaded release. | Return a detached copy on each access. |
 
-A Python flow exposes `async def run(inputs)`. Inputs are JSON objects and outputs are JSON values. A manifest may declare `schemas.input` and `schemas.output`. For semantic routing, declare `agent.description` on each candidate. The host intersects requested IDs, `security.allowed_sub_agents` and deployment grants. It exposes eligible descriptions and validates exactly one of `{"agent":"eligible-id"}` or `{"question":"nonblank text"}`. An empty eligible set raises `permission_denied`. Only an explicit `call` starts a child.
+A Python flow exposes `async def run(flow, inputs)`, receiving an explicit per-run `FlowContext` with zero implicit global state. Inputs are JSON objects and outputs are JSON values. A manifest may declare `schemas.input` and `schemas.output`. For semantic routing, declare `agent.description` on each candidate. The host intersects requested IDs, `security.allowed_sub_agents` and deployment grants. It exposes eligible descriptions and validates exactly one of `{"agent":"eligible-id"}` or `{"question":"nonblank text"}`. An empty eligible set raises `permission_denied`. Only an explicit `flow.call` starts a child.
 
 Local limits are host settings `max_host_calls` (100) and `max_call_depth` (12, root depth 0). Each host invocation consumes one shared budget unit. CLI `--timeout SECONDS` supervises the worker process, including pure computation. Embedded calls run in the host event loop. Stable error codes include `invalid_project`, `invalid_input`, `invalid_output`, `unknown_agent`, `unknown_step`, `context_required`, `permission_denied`, `budget_exceeded`, `approval_unavailable`, `model_unavailable`, `model_error`, `replay_mismatch`, `flow_error` and `timeout`.
 
@@ -127,7 +127,7 @@ Local limits are host settings `max_host_calls` (100) and `max_call_depth` (12, 
 
 The complete example in section 2.2 shows the binding contract. The local loader accepts top-level `agent`, `bindings`, `params`, `schemas`, `context` and `security` mappings. It rejects unknown fields. All three manifest formats must decode to JSON-compatible data with unique keys. `agent.id` is required. `version` defaults to `"0"`; description defaults to the empty string. Reload the project to adopt a changed release. The revision hash covers the normalized manifest, selected prompt text and flow source.
 
-The local CLI reads grants and user context from a trusted host file. An embedding application supplies these objects itself. See [the example host policy](../examples/review/host.json). Agent input cannot supply deployment grants.
+The local CLI reads security policy and user context from a trusted system config file. An embedding application supplies these objects itself. See [the example system config](../examples/doc_review/mock_data/system.json). Agent input cannot supply deployment permissions.
 
 ### 4.2 Host-Guest RPC Envelope (planned worker transport)
 ```json
@@ -220,11 +220,11 @@ class SandboxProviderSPI(Protocol):
 
 | Path | Responsibility |
 | --- | --- |
-| `loomex/loader.py` | Manifest normalization, artifact binding, Markdown steps and Python AST checks |
-| `loomex/runtime.py` | Context provider, per-task frame, four verbs, grants and budgets |
-| `loomex/models.py`, `loomex/testing.py` | Chat-completions adapter, ordered replay and request capture |
-| `loomex/cli.py`, `loomex/errors.py` | Check, run, JSON diagnostics, error codes and optional worker deadline |
-| `examples/review/`, `tests/` | Runnable three-agent example and regression tests |
+| `loomex/loader.py`, `loomex/schemas.py` | Manifest normalization, JSON Schema validation, artifact binding, Markdown steps and Python AST checks |
+| `loomex/runtime.py` | Context provider, per-task `FlowContext`, security policy, and budgets |
+| `loomex/models.py`, `loomex/testing.py` | Chat-completions adapter, multi-model fallback, ordered replay and request capture |
+| `loomex/cli.py`, `loomex/errors.py` | Check (`--details`), `vars`, run, JSON diagnostics, error codes and optional worker deadline |
+| `templates/`, `examples/`, `tests/` | Copyable config templates, runnable examples (`summarize`, `doc_review`) and regression tests |
 
 ### 7.2 Phased Implementation Roadmap
 * **Phase 1 (Core Triad & Python MVP):** Includes the manifest resolver, Markdown step parsing, manifest validation, a local context provider, scoped model input assembly, `loomex check` linter, zero-boilerplate Python SDK (`ask`/`call`/`tool`/`approve`/`meta`), `mock_flow` test harness, and the `review` end-to-end example.

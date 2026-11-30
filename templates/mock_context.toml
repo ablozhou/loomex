@@ -1,0 +1,10 @@
+# loomex mock local context fixture for CLI testing (supports .toml / .yaml / .json)
+# In production services, pass a dynamic context provider to Runtime.from_config(..., context=...)
+
+[users.local]
+active = "workspace-a"   # Active workspace scope (or null)
+grants = ["workspace-a"] # Scopes this principal can access
+items = [
+  { slot = "work_context", scopes = ["workspace-a"], revision = "r1", text = "Workspace context." },
+  { slot = "personal_preferences", scopes = ["personal"], revision = "p1", text = "User preferences." },
+]

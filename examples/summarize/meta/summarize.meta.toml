@@ -1,0 +1,14 @@
+[agent]
+id = "summarize"
+version = "1.0.0"
+description = "Summarize a piece of text into a concise summary and keywords."
+
+[bindings.steps]
+summarize = "agents/summarize.agent.md#summarize"
+
+[input.vars]
+text = { type = "string", minLength = 1, required = true, description = "Source text to summarize." }
+
+[output.vars]
+summary = { type = "string", required = true, description = "Concise summary of the source text." }
+keywords = { type = "array", items = { type = "string" }, required = true, description = "Key topics extracted from the text." }

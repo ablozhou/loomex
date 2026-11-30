@@ -1,4 +1,0 @@
-[
-  {"agent": "review", "step": "choose", "result": {"agent": "incident-review"}},
-  {"agent": "incident-review", "step": "review", "result": "Compare the Vancouver deployment time with the first timeout."}
-]

@@ -6,9 +6,9 @@ import subprocess
 import sys
 
 from .errors import LoomexError
-from .loader import Project
-from .models import ChatModel
-from .runtime import LocalContext, Runtime
+from .loader import Project, describe_vars, read_config
+from .runtime import Runtime
+from .schemas import SECURITY_SCHEMA, SYSTEM_SCHEMA, validate_config
 from .testing import ReplayModel
 
 
@@ -20,25 +20,46 @@ def emit(value, stream):
     print(json.dumps(value, ensure_ascii=True), file=stream)
 
 
+def resolve_system(args, project):
+    if args.system:
+        return Path(args.system)
+    if "system" in project.defaults:
+        return (project.root / project.defaults["system"]).resolve()
+    return None
+
+
 async def execute(args):
-    project = Project(args.project)
-    model = ReplayModel(read(args.replay, [])) if args.replay else ChatModel()
-    config = read(args.host, {})
+    target = args.agent
+    project_path = args.project
+    if project_path is None and target and Path(target).is_dir():
+        project_path, target = target, None
+    project = Project(project_path or ".")
+    agent_id = target or project.defaults.get("agent")
+    if not agent_id:
+        raise LoomexError("invalid_input", "Agent ID is required (pass agent or set defaults.agent in loomex.toml)")
+    model = ReplayModel(read(args.replay, [])) if args.replay else None
 
     async def confirm(payload):
         print(json.dumps(payload, ensure_ascii=True), file=sys.stderr)
         print("Approve? [y/N]", file=sys.stderr, flush=True)
         return (await asyncio.to_thread(sys.stdin.readline)).strip().lower() in {"y", "yes"}
 
-    runtime = Runtime(project, model, grants=config.get("grants"), context=LocalContext(config.get("users")),
-                      approval=confirm if args.interactive else None,
-                      trace=(lambda event: emit(event, sys.stderr)) if args.trace else None,
-                      max_host_calls=config.get("max_host_calls", 100),
-                      max_call_depth=config.get("max_call_depth", 12))
-    inputs = read(args.input_file, {}) if args.input is None else json.loads(args.input)
-    result = await runtime.run(args.agent, inputs, principal=args.principal, scope=args.scope, session=args.session)
-    if args.replay:
-        model.assert_complete()
+    runtime = Runtime.from_config(
+        project, resolve_system(args, project), model=model,
+        approval=confirm if args.interactive else None,
+        trace=(lambda event: emit(event, sys.stderr)) if args.trace else None,
+    )
+    if args.input is not None:
+        inputs = json.loads(args.input)
+    elif args.input_file is not None:
+        inputs = read(args.input_file, {})
+    elif "input_file" in project.defaults:
+        inputs = read(project.root / project.defaults["input_file"], {})
+    else:
+        inputs = {}
+    result = await runtime.run(agent_id, inputs, principal=args.principal, scope=args.scope, session=args.session)
+    if isinstance(runtime.model, ReplayModel):
+        runtime.model.assert_complete()
     return result
 
 
@@ -47,26 +68,51 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="loomex")
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check")
+    check.add_argument("target", nargs="?")
+    check.add_argument("-d", "--details", action="store_true")
+    vars_cmd = commands.add_parser("vars")
+    vars_cmd.add_argument("agent", nargs="?")
     run = commands.add_parser("run")
+    check.add_argument("-p", "--project")
+    vars_cmd.add_argument("-p", "--project", default=".")
+    run.add_argument("-p", "--project")
     for command in (check, run):
-        command.add_argument("--project", default=".")
-    run.add_argument("agent")
+        command.add_argument("-s", "--system", help="System runtime configuration file")
+    run.add_argument("agent", nargs="?")
     group = run.add_mutually_exclusive_group()
-    group.add_argument("--input")
-    group.add_argument("--input-file")
-    run.add_argument("--host", help="Trusted host policy and local context JSON")
+    group.add_argument("-i", "--input")
+    group.add_argument("-f", "--input-file")
     run.add_argument("--principal", default="local")
     run.add_argument("--scope")
     run.add_argument("--session")
     run.add_argument("--replay")
-    run.add_argument("--trace", action="store_true")
+    run.add_argument("-t", "--trace", action="store_true")
     run.add_argument("--interactive", action="store_true")
     run.add_argument("--timeout", type=int, metavar="SECONDS")
     run.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
-            emit({"agents": sorted(Project(args.project).agents)}, sys.stdout)
+            project = Project(args.project or args.target or ".")
+            sys_path = resolve_system(args, project)
+            if sys_path is not None:
+                sys_cfg = validate_config(read_config(sys_path), SYSTEM_SCHEMA, "invalid_input")
+                if "security_file" in sys_cfg:
+                    sec_path = Path(sys_cfg["security_file"])
+                    if not sec_path.is_absolute():
+                        rel = sys_path.resolve().parent / sec_path
+                        if rel.exists():
+                            sec_path = rel
+                    validate_config(read_config(sec_path), SECURITY_SCHEMA, "invalid_input")
+            payload = {"agents": sorted(project.agents)}
+            if project.warnings:
+                payload["warnings"] = project.warnings
+            if args.details:
+                payload["vars"] = describe_vars(project)
+            emit(payload, sys.stdout)
+            return 0
+        if args.command == "vars":
+            emit(describe_vars(Project(args.project), args.agent), sys.stdout)
             return 0
         if args.command == "run" and args.timeout is not None and not args.worker:
             if args.timeout < 1:

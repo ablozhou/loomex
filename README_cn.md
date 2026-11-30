@@ -12,89 +12,97 @@
   <a href="README.md"><img src="https://img.shields.io/badge/Language-English-blue.svg" alt="English Readme"></a>
   <a href="docs/PRD_cn.md"><img src="https://img.shields.io/badge/PRD-产品需求-brightgreen.svg" alt="PRD"></a>
   <a href="docs/ARCHITECTURE_cn.md"><img src="https://img.shields.io/badge/Architecture-架构设计-orange.svg" alt="Architecture"></a>
+  <a href="docs/DEVELOPMENT_cn.md"><img src="https://img.shields.io/badge/Developer-开发文档-purple.svg" alt="Developer Guide"></a>
 </p>
 
 loomex 是一个极简的多 Agent 编排框架。不同于 ADK、LangGraph、CrewAI、MAF、Temporal 等重型框架，它只需简单的原生代码即可编排复杂流程，并将**功能提示词** `.agent.md`、支持 Python / TypeScript / JavaScript / Lua 的多语言**流程编排**与支持 TOML / YAML / JSON 的**运维配置** `meta` 彻底分离。只需一个模型步骤的专家，写一份 meta 和一份 Markdown 即可；未来还可与分布式框架 **octpex** 及安全隔离框架 **AbloEx** 结合扩展。
 
 ## 1. 运行示例
 
-需要 Python 3.11 或更高版本。在仓库根目录运行下面三条命令，PowerShell 和 POSIX shell 均可。示例回放预设模型回复，无需 API Key。
+需要 Python 3.11 或更高版本。在仓库根目录先创建并激活虚拟环境，再安装运行（示例回放预设模型回复，无需 API Key）：
 
 ```sh
+# 1. 创建并激活隔离的 Python 虚拟环境
+python -m venv .venv
+# Linux / macOS: source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+
+# 2. 以可编辑模式安装 loomex 及其依赖
 python -m pip install -e .
-python -m loomex check --project examples/review
-python -m loomex run review --project examples/review --host examples/review/host.json --input-file examples/review/request.json --replay examples/review/replies.json
+
+# 3. 静态检查示例项目的配置、提示词变量和流程代码
+python -m loomex check examples/doc_review
+
+# 4. 运行示例（默认的 agent、system、input_file 已配置在 examples/doc_review/loomex.toml 中）
+python -m loomex run examples/doc_review
 ```
 
-检查命令列出 `change-review`、`incident-review` 和 `review`。运行命令返回以下 JSON 字符串，建议将温哥华部署时间与首次超时的时间对齐检查。
-
-```json
-"Compare the Vancouver deployment time with the first timeout."
-```
+检查命令列出 `critic`、`doc-review` 和 `editor`。运行命令会先由 `critic` 发现语法问题、交由 `editor` 改写，再复审通过，2 轮后返回 `passed: true`。
 
 加 `--trace` 可以在标准错误中看到父 Agent、模型步骤、实际调用的子 Agent 及上下文版本。标准输出只包含 JSON 任务结果。安装后也可用 `loomex` 代替 `python -m loomex`。
 
 ## 2. 编写流程
 
-下面是示例的完整编排代码。已经确定是上线前评审时，直接委派给变更专家。其他情况让模型按有权调用的专家描述进行选择；如果模型返回澄清问题，父流程把问题交回用户。
+下面是示例的完整编排代码：在 `flow.params["max_rounds"]` 指定的有界轮数内，循环调用 `critic` 评价和 `editor` 改错，一旦通过即提前返回。
 
 ```python
-from loomex import ask, call
-
-
-async def run(inputs):
-    task = {"request": inputs["request"]}
-    if inputs.get("kind") == "planned":
-        return await call("change-review", task)
-    route = await ask("choose", task, candidates=["change-review", "incident-review"])
-    if "question" in route:
-        return route
-    return await call(route["agent"], task)
+async def run(flow, inputs):
+    current = inputs["text"]
+    max_rounds = flow.params.get("max_rounds", 3)
+    history = []
+    for round_no in range(1, max_rounds + 1):
+        review = await flow.call("critic", {"text": current})
+        history.append({"round": round_no, **review})
+        if review["passed"]:
+            return {"passed": True, "rounds": round_no, "text": current, "history": history}
+        edited = await flow.call("editor", {"text": current, "feedback": review["feedback"]})
+        current = edited["text"]
+    return {"passed": False, "rounds": max_rounds, "text": current, "history": history}
 ```
 
 | 调用 | 返回结果 |
 | --- | --- |
-| `ask(step, variables, schema=None)` | 渲染绑定的 Markdown 步骤，并取得模型返回的 JSON 值。 |
-| `ask(step, variables, candidates=[...])` | 返回 `{"agent":"id"}` 或 `{"question":"..."}`，两者只取其一。 |
-| `call(agent_id, inputs, schema=None)` | 执行子 Agent，并将其 JSON 结果返回给调用者。 |
-| `tool(uri, params)` | 调用宿主注册且已获授权的异步工具。 |
-| `approve(payload)` | 等待宿主回调或终端用户返回布尔决定。 |
+| `flow.ask(step, variables, schema=None)` | 渲染绑定的 Markdown 步骤，并取得模型返回的 JSON 值。 |
+| `flow.ask(step, variables, candidates=[...])` | 返回 `{"agent":"id"}` 或 `{"question":"..."}`，两者只取其一。 |
+| `flow.call(agent_id, inputs, schema=None)` | 执行子 Agent，并将其 JSON 结果返回给调用者。 |
+| `flow.tool(uri, params)` | 调用宿主注册且已获授权的异步工具。 |
+| `flow.approve(payload)` | 等待宿主回调或终端用户返回布尔决定。 |
 
 ## 3. 绑定 Agent
 
-下面这段示例清单把协调者的流程与负责路由的提示词关联起来。
+下面这段示例清单把协调者的流程、子 Agent 权限与 `max_rounds` 参数关联起来。
 
 ```toml
 [agent]
-id = "review"
-description = "Coordinate change reviews and incident investigations."
+id = "doc-review"
+description = "Iteratively evaluate and correct a document within a bounded retry limit."
 
 [bindings]
-flow = "flows/review.py"
-
-[bindings.steps]
-choose = "prompts/review.agent.md#choose"
+flow = "flows/doc_review.py"
 
 [security]
-allowed_sub_agents = ["change-review", "incident-review"]
+allowed_sub_agents = ["critic", "editor"]
+
+[params]
+max_rounds = 3
 ```
 
-可选项目配置 `loomex.toml` 支持为 `paths.agents`、`paths.flows`、`paths.prompts` 分别指定多个目录。显式绑定路径相对于项目根目录。meta 支持 TOML、YAML 和 JSON，同名候选唯一时可省略绑定。输入输出可分别用 `schemas.input`、`schemas.output` 校验；流程用 `meta.params` 读取参数。示例包含三种清单格式，也提供可替换绑定的中文提示词。参见[示例目录](examples/review)。
+可选项目配置 `loomex.toml` 支持为 `paths.meta`、`paths.flows`、`paths.agents` 分别指定多个目录（`agents/skills/` 可用于存放具体 skill）。显式绑定路径相对于项目根目录。meta 支持 TOML、YAML 和 JSON，同名候选唯一时可省略绑定。输入输出可用 `[input.vars]` / `[output.vars]` 或 `schemas.input` / `schemas.output` 校验；流程用 `flow.params` 读取参数。参见[示例目录](examples) · [配置模板](templates)。
 
 ## 4. 接入真实模型和已有应用
 
-将 `LOOMEX_MODEL_URL` 设置为完整的 chat-completions 接口地址，`LOOMEX_MODEL` 设置为模型名称。需要 Bearer 认证时设置 `LOOMEX_API_KEY`。执行第 1 节的运行命令时，去掉 `--replay` 及其文件路径。适配器从 `choices[0].message.content` 读取 JSON 值，纯文本也要编码为 JSON 字符串。也可注入自己的异步模型函数，直接返回兼容 JSON 的 Python 值。
+使用真实大模型时，在系统配置中将 `model_mode` 设为 `"live"`（默认值）并配置 `active_models` 与 `[models.*]`（或设置环境变量 `LOOMEX_MODEL_URL`、`LOOMEX_MODEL`），需要 Bearer 认证时设置 `LOOMEX_API_KEY`。需要离线回放时，将 `model_mode` 设为 `"mock"` 并指定 `replay_file`（如 [mock_data/system.json](examples/doc_review/mock_data/system.json)）。适配器从 `choices[0].message.content` 读取 JSON 值，纯文本也要编码为 JSON 字符串。也可注入自己的异步模型函数，直接返回兼容 JSON 的 Python 值。
 
 ```python
 from loomex import Runtime
 
 
-async def handle_request(project, model, provider, grants, user_id, inputs):
-    runtime = Runtime(project, model, context=provider, grants=grants)
-    return await runtime.run("review", inputs, principal=user_id)
+async def handle_request(project, system_config_path, user_id, inputs):
+    runtime = Runtime.from_config(project, system_config_path)
+    return await runtime.run("doc-review", inputs, principal=user_id)
 ```
 
-宿主从已认证会话取得用户身份。示例的宿主配置提供授权、当前工作空间和带修订标识的上下文材料。即使会话 ID 相同，每个新任务也重新组装上下文。当前请求通过 `run` 的输入传递，历史消息、摘要和检索结果通过 context provider 提供，才能按来源范围筛选。CLI 的 `--principal` 和 `--host` 由受信任的本地操作者指定。参见[宿主配置](examples/review/host.json)。
+宿主从已认证会话取得用户身份。即使会话 ID 相同，每个新任务也重新组装上下文。当前请求通过 `run` 的输入传递，历史消息、摘要和检索结果通过 context provider 提供，才能按来源范围筛选。CLI 的 `--principal` 和 `--system` 由受信任的本地操作者指定。参见[Mock 系统配置](examples/doc_review/mock_data/system.json)。
 
 ## 5. 测试与运行限制
 

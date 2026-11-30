@@ -13,6 +13,7 @@ import yaml
 from jsonschema import Draft202012Validator, SchemaError
 
 from .errors import LoomexError
+from .schemas import META_SCHEMA, PROJECT_SCHEMA, validate_config
 
 
 def invalid(message):
@@ -111,9 +112,19 @@ class Agent:
     optional: tuple
     contracts: dict
     revision: str
+    flow_vars: dict
 
 
-SYSTEM = {"AGENT_ID", "AGENT_VERSION", "SESSION_ID", "TRACE_ID", "STEP_NAME", "TIMESTAMP", "RETRY_COUNT"}
+SYSTEM_VARS = {
+    "AGENT_ID": "Current agent ID from agent.id.",
+    "AGENT_VERSION": "Current agent version from agent.version.",
+    "SESSION_ID": "Session ID for the current run.",
+    "TRACE_ID": "Unique trace ID for the current run.",
+    "STEP_NAME": "Bound logical step name being rendered.",
+    "RETRY_COUNT": "Current retry count (0 on initial attempt).",
+    "TIMESTAMP": "Run evaluation timestamp in ISO-8601 UTC.",
+}
+SYSTEM = set(SYSTEM_VARS)
 TOKEN = re.compile(r"\$(\$|[A-Za-z_][A-Za-z_0-9]*)")
 
 
@@ -121,16 +132,21 @@ def lint_flow(flow, source, steps, children, tools):
     tree = ast.parse(source, filename=str(flow))
     entries = [n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "run"]
     if len(entries) != 1:
-        invalid(f"{flow}: expected async def run(inputs)")
+        invalid(f"{flow}: expected async def run(flow, inputs)")
     args = entries[0].args
-    if len(args.posonlyargs + args.args) != 1 or args.kwonlyargs or args.vararg or args.kwarg:
-        invalid(f"{flow}: run must take one input object")
+    positional = args.posonlyargs + args.args
+    if len(positional) != 2 or args.kwonlyargs or args.vararg or args.kwarg:
+        invalid(f"{flow}: run must take (flow, inputs)")
+    flow_name = positional[0].arg
     targets = {"ask": steps, "call": children, "tool": tools}
     first_kw = {"ask": "step", "call": "agent_id", "tool": "uri"}
+    flow_vars = {}
+    warnings = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+        if (not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute)
+                or not isinstance(node.func.value, ast.Name) or node.func.value.id != flow_name):
             continue
-        verb = node.func.id
+        verb = node.func.attr
         if verb not in targets:
             continue
         kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg}
@@ -148,11 +164,13 @@ def lint_flow(flow, source, steps, children, tools):
             variables = node.args[1] if len(node.args) > 1 else kw_map.get("variables")
             if (isinstance(arg, ast.Constant) and isinstance(variables, ast.Dict)
                     and all(isinstance(k, ast.Constant) for k in variables.keys)):
+                passed = {k.value for k in variables.keys if isinstance(k.value, str)}
+                flow_vars.setdefault(arg.value, set()).update(passed)
                 needed = {v for v in TOKEN.findall(steps[arg.value]) if v != "$" and not v.isupper()}
-                missing = needed - {k.value for k in variables.keys}
+                missing = needed - passed
                 if missing:
-                    invalid(f"{flow}:{node.lineno}: missing variables {sorted(missing)}")
-    return compile(tree, str(flow), "exec")
+                    warnings.append(f"{flow}:{node.lineno}: missing variables {sorted(missing)}")
+    return compile(tree, str(flow), "exec"), {k: tuple(sorted(v)) for k, v in flow_vars.items()}, warnings
 
 
 class Project:
@@ -161,19 +179,29 @@ class Project:
     def __init__(self, root):
         self.root = Path(root).resolve()
         self.agents = {}
+        self.warnings = []
         current = self.root / "loomex.toml"
         try:
             config = read_config(current) if current.is_file() else {}
-            fields(config, "paths")
+            validate_config(config, PROJECT_SCHEMA)
+            self.defaults = config.get("defaults", {})
             paths = config.get("paths", {})
-            fields(paths, "agents flows prompts")
+            self.base = (self.root / paths.get("root", ".")).resolve()
+            if not self.base.is_dir():
+                invalid(f"Missing paths.root: {self.base}")
+            projects = [(self.base / p).resolve() for p in paths.get("projects", [])]
             self.roots = {}
-            for kind in ("agents", "flows", "prompts"):
-                roots = [(self.root / p).resolve() for p in names(paths.get(kind, ["."]))]
+            for kind in ("meta", "flows", "agents"):
+                entries = [(pd / kind).resolve() for pd in projects]
+                if kind in paths:
+                    entries.extend((self.base / p).resolve() for p in paths[kind])
+                elif not entries:
+                    entries = [self.base]
+                roots = list(dict.fromkeys(entries))
                 if not roots or any(not p.is_dir() for p in roots):
                     invalid(f"Missing {kind} root: {roots}")
                 self.roots[kind] = roots
-            manifests = self.files("agents", "*.meta.*", {".toml", ".yaml", ".json"})
+            manifests = self.files("meta", "*.meta.*", {".toml", ".yaml", ".json"})
             stems = set()
             for current in manifests:
                 stem = current.name.rsplit(".meta.", 1)[0]
@@ -206,11 +234,14 @@ class Project:
         if ref is not None:
             if not isinstance(ref, str) or not ref:
                 invalid(f"Invalid {kind} reference")
-            path = self.permitted(kind, (self.root / ref).resolve())
+            candidate = (self.base / ref).resolve()
+            if not candidate.exists() and self.base != self.root:
+                candidate = (self.root / ref).resolve()
+            path = self.permitted(kind, candidate)
             if not path.is_file() or path.suffix not in suffixes:
                 invalid(f"Missing or unsupported {kind} artifact {path}")
             return path
-        ending = ".agent.md" if kind == "prompts" else None
+        ending = ".agent.md" if kind == "agents" else None
         candidates = [p for p in self.files(kind, escape(stem) + ".*", suffixes)
                       if p.name == stem + (ending or p.suffix)]
         if len(candidates) > 1:
@@ -218,18 +249,11 @@ class Project:
         return next(iter(candidates), None)
 
     def load_agent(self, path, stem):
-        data = read_config(path)
-        fields(data, "agent bindings security params context schemas")
-        ident = data.get("agent", {})
-        fields(ident, "id version description role")
-        agent_id = ident.get("id")
-        if not isinstance(agent_id, str) or not re.fullmatch(r"[A-Za-z0-9_][\w.-]*", agent_id):
-            invalid("Expected agent.id")
+        data = validate_config(read_config(path), META_SCHEMA)
+        ident = data["agent"]
+        agent_id = ident["id"]
         desc, version = ident.get("description", ""), ident.get("version", "0")
-        if not isinstance(desc, str) or not isinstance(version, str):
-            invalid("description and version must be strings")
         binds = data.get("bindings", {})
-        fields(binds, "flow steps entry_step")
         flow = self.artifact("flows", binds.get("flow"), stem, {".py", ".ts", ".js", ".lua"})
         if flow and flow.suffix != ".py":
             invalid(f"Python runner cannot execute {flow.suffix}")
@@ -245,16 +269,16 @@ class Project:
                 if not isinstance(ref, str) or "#" not in ref:
                     invalid(f"Expected file#heading for {alias}")
                 file, heading = ref.rsplit("#", 1)
-                if not file.endswith(".agent.md"):
-                    invalid(f"Expected .agent.md in {ref}")
-                prompt = self.artifact("prompts", file, stem, {".md"})
+                if not file.endswith(".md"):
+                    invalid(f"Expected .md in {ref}")
+                prompt = self.artifact("agents", file, stem, {".md"})
                 if prompt not in cache:
                     cache[prompt] = read_steps(prompt)
                 if heading not in cache[prompt]:
                     invalid(f"Missing step {ref}")
                 steps[alias] = cache[prompt][heading]
         else:
-            prompt = self.artifact("prompts", None, stem, {".md"})
+            prompt = self.artifact("agents", None, stem, {".md"})
             if prompt:
                 steps = read_steps(prompt)
         for body in steps.values():
@@ -269,23 +293,77 @@ class Project:
                 invalid("Prompt-only agent requires one step or bindings.entry_step")
             entry = next(iter(steps))
         security = data.get("security", {})
-        fields(security, "allowed_sub_agents allowed_mcp_tools")
         children = names(security.get("allowed_sub_agents", []))
         tools = names(security.get("allowed_mcp_tools", []))
         context = data.get("context", {})
-        fields(context, "required optional")
         required, optional = (names(context.get(k, [])) for k in ("required", "optional"))
         if set(required) & set(optional):
             invalid("Repeated context slot")
         params = data.get("params", {})
-        if not isinstance(params, dict):
-            invalid("params must be an object")
-        contracts = data.get("schemas", {})
-        fields(contracts, "input output")
+        contracts = dict(data.get("schemas", {}))
+        for kind in ("input", "output"):
+            if kind in data:
+                if kind in contracts:
+                    invalid(f"Specify either {kind} or schemas.{kind}")
+                section = data[kind]
+                req = list(section.get("required", []))
+                props = {}
+                for k, spec in section.get("vars", {}).items():
+                    prop = dict(spec)
+                    if prop.pop("required", False) is True and k not in req:
+                        req.append(k)
+                    props[k] = prop
+                contracts[kind] = {"type": "object", "properties": props, **({"required": req} if req else {})}
         for schema in contracts.values():
             Draft202012Validator.check_schema(schema)
         source = flow.read_text(encoding="utf-8") if flow else ""
-        code = lint_flow(flow, source, steps, children, tools) if flow else None
+        if flow:
+            code, flow_vars, flow_warnings = lint_flow(flow, source, steps, children, tools)
+            self.warnings.extend(flow_warnings)
+        else:
+            code, flow_vars = None, {}
+        input_schema = contracts.get("input")
+        declared = (set(input_schema["properties"])
+                    if isinstance(input_schema, dict) and isinstance(input_schema.get("properties"), dict) else None)
+        used = {v for body in steps.values() for v in TOKEN.findall(body) if v != "$" and not v.isupper()}
+        if declared is not None:
+            if not flow and used - declared:
+                self.warnings.append(f"{agent_id}: step {entry!r} uses undeclared input variables {sorted(used - declared)}")
+            if steps and declared - used:
+                self.warnings.append(f"{agent_id}: declared input variables unused in prompts {sorted(declared - used)}")
+        elif used and not flow:
+            self.warnings.append(f"{agent_id}: step {entry!r} uses variables {sorted(used)} without [input.vars]")
         revision = hashlib.sha256(json.dumps([data, steps, source], sort_keys=True).encode()).hexdigest()
         return Agent(agent_id, desc, version, steps, entry, flow, code, params, children, tools,
-                     required, optional, contracts, revision)
+                     required, optional, contracts, revision, flow_vars)
+
+
+def describe_vars(project, agent_id=None):
+    """Return available system variables, declared input variables, and step variable usage."""
+    if agent_id is not None and agent_id not in project.agents:
+        raise LoomexError("unknown_agent", str(agent_id))
+    selected = [project.agents[agent_id]] if agent_id is not None else [project.agents[k] for k in sorted(project.agents)]
+    agents_info = {}
+    for agent in selected:
+        input_schema = agent.contracts.get("input")
+        input_vars = {}
+        if isinstance(input_schema, dict) and isinstance(input_schema.get("properties"), dict):
+            req = set(input_schema.get("required", []))
+            for name, prop in input_schema["properties"].items():
+                info = {"required": name in req}
+                if isinstance(prop, dict):
+                    if "type" in prop:
+                        info["type"] = prop["type"]
+                    if "description" in prop:
+                        info["description"] = prop["description"]
+                input_vars[name] = info
+        steps_info = {}
+        for step_name, body in agent.steps.items():
+            tokens = [t for t in TOKEN.findall(body) if t != "$"]
+            steps_info[step_name] = {
+                "used_vars": sorted({t for t in tokens if not t.isupper()}),
+                "system_vars": sorted({t for t in tokens if t.isupper()}),
+                "flow_vars": list(agent.flow_vars.get(step_name, ())),
+            }
+        agents_info[agent.id] = {"input_variables": input_vars, "steps": steps_info}
+    return {"system": dict(SYSTEM_VARS), "agents": agents_info}

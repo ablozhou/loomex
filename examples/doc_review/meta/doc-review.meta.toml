@@ -1,0 +1,16 @@
+[agent]
+id = "doc-review"
+version = "1.0.0"
+description = "Iteratively evaluate and correct a document within a bounded retry limit."
+
+[bindings]
+flow = "flows/doc_review.py"
+
+[security]
+allowed_sub_agents = ["critic", "editor"]
+
+[params]
+max_rounds = 3
+
+[input.vars]
+text = { type = "string", minLength = 1, required = true, description = "Document text to evaluate and fix." }

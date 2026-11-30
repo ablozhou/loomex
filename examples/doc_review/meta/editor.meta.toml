@@ -1,0 +1,14 @@
+[agent]
+id = "editor"
+version = "1.0.0"
+description = "Revise document text based on critic feedback."
+
+[bindings.steps]
+fix = "agents/doc_review.agent.md#fix"
+
+[input.vars]
+text = { type = "string", minLength = 1, required = true, description = "Current document text." }
+feedback = { type = "string", minLength = 1, required = true, description = "Correction feedback from critic." }
+
+[output.vars]
+text = { type = "string", required = true, description = "Revised document text." }

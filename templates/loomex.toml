@@ -1,0 +1,14 @@
+# loomex project discovery and default CLI configuration template (place at project root as loomex.toml)
+
+[paths]
+root = "."          # Base root directory (relative to loomex.toml)
+projects = []       # Sub-project directories under root (with standard meta/, flows/, agents/)
+meta = ["meta"]     # Manifest directories (*.meta.toml / *.meta.yaml / *.meta.json)
+flows = ["flows"]   # Flow script directories (*.py, etc.)
+agents = ["agents"] # Agent prompt/skill directories (*.agent.md, skills/*.md)
+
+[defaults]
+# Optional CLI defaults (relative to loomex.toml) so `loomex run` needs minimal flags
+agent = "example-agent"
+system = "system.toml"
+input_file = "request.json"

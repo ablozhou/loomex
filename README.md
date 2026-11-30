@@ -12,89 +12,97 @@
   <a href="README_cn.md"><img src="https://img.shields.io/badge/Language-简体中文-blue.svg" alt="Chinese Readme"></a>
   <a href="docs/PRD.md"><img src="https://img.shields.io/badge/PRD-Document-brightgreen.svg" alt="PRD"></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Architecture-Specification-orange.svg" alt="Architecture"></a>
+  <a href="docs/DEVELOPMENT.md"><img src="https://img.shields.io/badge/Developer-Guide-purple.svg" alt="Developer Guide"></a>
 </p>
 
 loomex is a minimalist multi-agent orchestration framework. Unlike heavy frameworks such as ADK, LangGraph, CrewAI, MAF, and Temporal, it uses simple native code to orchestrate complex flows—cleanly separating **prompts** in `.agent.md`, polyglot **control flow** in Python, TypeScript, JavaScript, or Lua, and **ops config** in TOML, YAML, or JSON `meta` manifests. A single-step specialist needs only a meta file and a Markdown file, and the runtime can integrate with the distributed framework **octpex** and the security isolation framework **AbloEx**.
 
 ## 1. Run the example
 
-Use Python 3.11 or later. From the repository root, run these commands in PowerShell or a POSIX shell. The example replays recorded model replies and needs no API key.
+Use Python 3.11 or later. From the repository root, create and activate a virtual environment, then install and run (the example replays recorded model replies and needs no API key):
 
 ```sh
+# 1. Create and activate an isolated Python virtual environment
+python -m venv .venv
+# Linux / macOS: source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+
+# 2. Install loomex and its dependencies in editable mode
 python -m pip install -e .
-python -m loomex check --project examples/review
-python -m loomex run review --project examples/review --host examples/review/host.json --input-file examples/review/request.json --replay examples/review/replies.json
+
+# 3. Statically validate manifests, prompt variables, and flow code
+python -m loomex check examples/doc_review
+
+# 4. Run the example (default agent, system, and input_file are configured in examples/doc_review/loomex.toml)
+python -m loomex run examples/doc_review
 ```
 
-The check lists `change-review`, `incident-review` and `review`. The run returns:
-
-```json
-"Compare the Vancouver deployment time with the first timeout."
-```
+The check lists `critic`, `doc-review` and `editor`. The run evaluates a sentence, fixes grammar with `editor`, re-checks it, and returns `passed: true` in 2 rounds.
 
 Add `--trace` to see the parent, model steps, selected child and context revision IDs on stderr. The task result on stdout is JSON. After installation, `loomex` and `python -m loomex` are equivalent.
 
 ## 2. Write a flow
 
-The example routes planned changes directly to a reviewer. For other requests the model sees the authorized specialists' descriptions and can choose one or ask for clarification. The flow decides when to invoke a child.
+The example runs a bounded evaluate-and-correct loop (`critic` ↔ `editor`) capped by `flow.params["max_rounds"]`:
 
 ```python
-from loomex import ask, call
-
-
-async def run(inputs):
-    task = {"request": inputs["request"]}
-    if inputs.get("kind") == "planned":
-        return await call("change-review", task)
-    route = await ask("choose", task, candidates=["change-review", "incident-review"])
-    if "question" in route:
-        return route
-    return await call(route["agent"], task)
+async def run(flow, inputs):
+    current = inputs["text"]
+    max_rounds = flow.params.get("max_rounds", 3)
+    history = []
+    for round_no in range(1, max_rounds + 1):
+        review = await flow.call("critic", {"text": current})
+        history.append({"round": round_no, **review})
+        if review["passed"]:
+            return {"passed": True, "rounds": round_no, "text": current, "history": history}
+        edited = await flow.call("editor", {"text": current, "feedback": review["feedback"]})
+        current = edited["text"]
+    return {"passed": False, "rounds": max_rounds, "text": current, "history": history}
 ```
 
 | Flow operation | Result |
 | --- | --- |
-| `ask(step, variables, schema=None)` | Render a bound Markdown step and return the model's JSON value. |
-| `ask(step, variables, candidates=[...])` | Return exactly `{"agent":"id"}` or `{"question":"..."}`. |
-| `call(agent_id, inputs, schema=None)` | Run the child and return its JSON result to the caller. |
-| `tool(uri, params)` | Invoke an authorized async handler registered by the host. |
-| `approve(payload)` | Await a boolean decision from a host handler or the interactive CLI. |
+| `flow.ask(step, variables, schema=None)` | Render a bound Markdown step and return the model's JSON value. |
+| `flow.ask(step, variables, candidates=[...])` | Return exactly `{"agent":"id"}` or `{"question":"..."}`. |
+| `flow.call(agent_id, inputs, schema=None)` | Run the child and return its JSON result to the caller. |
+| `flow.tool(uri, params)` | Invoke an authorized async handler registered by the host. |
+| `flow.approve(payload)` | Await a boolean decision from a host handler or the interactive CLI. |
 
 ## 3. Bind an agent
 
-This excerpt from the example connects the parent flow to its routing prompt:
+This excerpt from the example connects the coordinator flow to its sub-agents and `max_rounds` parameter:
 
 ```toml
 [agent]
-id = "review"
-description = "Coordinate change reviews and incident investigations."
+id = "doc-review"
+description = "Iteratively evaluate and correct a document within a bounded retry limit."
 
 [bindings]
-flow = "flows/review.py"
-
-[bindings.steps]
-choose = "prompts/review.agent.md#choose"
+flow = "flows/doc_review.py"
 
 [security]
-allowed_sub_agents = ["change-review", "incident-review"]
+allowed_sub_agents = ["critic", "editor"]
+
+[params]
+max_rounds = 3
 ```
 
-`loomex.toml` may name several directories for each of `paths.agents`, `paths.flows` and `paths.prompts`. Explicit artifact paths are project-relative. Use TOML, YAML or JSON for the manifest. With unique same-stem files, bindings can be omitted. Output and input validation use optional `schemas.output` and `schemas.input`. Read parameters through `meta.params`. The example supplies all three manifest formats and an alternative Chinese prompt file. [Example files](examples/review)
+`loomex.toml` may name several directories for each of `paths.meta`, `paths.flows` and `paths.agents` (supporting `agents/skills/` for reusable skills). Explicit artifact paths are project-relative. Use TOML, YAML or JSON for the manifest. With unique same-stem files, bindings can be omitted. Output and input validation use `[input.vars]` / `[output.vars]` or `schemas.output` / `schemas.input`. Read parameters through `flow.params`. [Example files](examples) · [Config templates](templates)
 
 ## 4. Connect a model and your application
 
-To run against your model service, set `LOOMEX_MODEL_URL` to the complete chat-completions endpoint and `LOOMEX_MODEL` to its model name. Set `LOOMEX_API_KEY` if the endpoint uses bearer authentication. Run the command from section 1 with the `--replay` argument and its path removed. The adapter reads a JSON value from `choices[0].message.content`. Even plain text responses must be encoded as JSON strings. A custom async model callable can return a Python JSON-compatible value directly.
+To run against your model service, set `model_mode = "live"` (the default) and configure `active_models` and `[models.*]` in your system TOML/YAML/JSON file (or set `LOOMEX_MODEL_URL` and `LOOMEX_MODEL`), and set `LOOMEX_API_KEY` if bearer auth is used. To run offline with mock replies, set `model_mode = "mock"` and `replay_file = "replies.json"` (as in [mock_data/system.json](examples/doc_review/mock_data/system.json)). The adapter reads a JSON value from `choices[0].message.content`. Even plain text responses must be encoded as JSON strings. A custom async model callable can return a Python JSON-compatible value directly.
 
 ```python
 from loomex import Runtime
 
 
-async def handle_request(project, model, provider, grants, user_id, inputs):
-    runtime = Runtime(project, model, context=provider, grants=grants)
-    return await runtime.run("review", inputs, principal=user_id)
+async def handle_request(project, system_config_path, user_id, inputs):
+    runtime = Runtime.from_config(project, system_config_path)
+    return await runtime.run("doc-review", inputs, principal=user_id)
 ```
 
-The host reads the principal from its authenticated session. The example’s local host file supplies grants, active workspace and versioned context items. New runs rebuild context, even with the same session ID. Pass fresh task input to `run` and provide historical messages, summaries and retrieved material through the context provider so scope tags can be checked. CLI `--principal` and `--host` are trusted local operator inputs. [Host configuration](examples/review/host.json)
+The host reads the principal from its authenticated session. New runs rebuild context, even with the same session ID. Pass fresh task input to `run` and provide historical messages, summaries and retrieved material through the context provider so scope tags can be checked. CLI `--principal` and `--system` are trusted local operator inputs. [Mock system configuration](examples/doc_review/mock_data/system.json)
 
 ## 5. Test and operate
 

@@ -1,0 +1,18 @@
+# loomex system runtime configuration template (supports .toml / .yaml / .json)
+
+max_host_calls = 100 # Max total host primitive calls per run (ask / call / tool / approve)
+max_call_depth = 12  # Max nested sub-agent call depth (root starts at 0)
+security_file = "agent_security.toml" # External agent security allowlist/denylist file
+model_mode = "live"                   # "live" (real LLM via [models.*]) or "mock" (replay via replay_file)
+# replay_file = "mock_data/replies.json" # Required when model_mode = "mock"
+active_models = ["fast", "strong"]    # Active model aliases in priority order (used when model_mode = "live")
+
+[models.fast]
+url = "https://api.example.com/v1/chat/completions" # Chat-completions endpoint URL
+model = "gpt-4o-mini"                               # Model name
+api_key_env = "LOOMEX_API_KEY"                      # Env var holding the API key
+
+[models.strong]
+url = "https://api.example.com/v1/chat/completions"
+model = "gpt-4o"
+api_key_env = "LOOMEX_API_KEY"

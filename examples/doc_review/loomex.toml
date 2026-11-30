@@ -1,0 +1,9 @@
+[paths]
+meta = ["meta"]
+flows = ["flows"]
+agents = ["agents"]
+
+[defaults]
+agent = "doc-review"
+system = "mock_data/system.json"
+input_file = "mock_data/request.json"

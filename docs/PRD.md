@@ -66,7 +66,7 @@ External capabilities use `await tool(uri, params)`. The Python host registers a
 ### 3.4 Context, Parameters & Variable Scoping
 * **System Variables (`$UPPER_SNAKE_CASE`):** Read-only runtime metadata auto-injected into Markdown prompts (`$AGENT_ID`, `$SESSION_ID`, `$STEP_NAME`, `$RETRY_COUNT`, `$TIMESTAMP`).
 * **Business variables (`$lower_snake_case`).** Pass the variable object explicitly, for example `ask("draft", {"topic": topic})`.
-* **Strategy parameters (`meta.params`).** Each run reads a fixed configuration revision. An authorized threshold change takes effect in subsequent runs.
+* **Strategy parameters (`flow.params`).** Each run reads a fixed configuration revision. An authorized threshold change takes effect in subsequent runs.
 * **Scoped context.** An agent declares the kind of context it needs, such as `work_context`. The host resolves its current scope for the authenticated user and task at run start. Applications provide the employment history, workspace selection and access policy. A job change requires no edit to the agent files.
 * **Effective facts.** Applications distinguish a personal preference, an organization-specific convention, and a fact that changes with time. A preference for concise reports can follow the user. Company A's report template belongs to A. Eligibility based on age uses a birth date, an evaluation date, and the effective threshold.
 
@@ -133,7 +133,7 @@ Loomex stays intentionally minimalist at the **Authoring & Orchestration Layer**
 
 ## 7. Reference Application Examples (`examples/`)
 
-The included `examples/review/` runs a coordinator and two specialists with TOML, YAML and JSON manifests. The following application scenarios are planned examples:
+The included `examples/summarize/` and `examples/doc_review/` demonstrate a single-step prompt-only agent and a bounded evaluate-and-correct loop. The following application scenarios are planned examples:
 
 * **Example 1 — `examples/content_pipeline/` (Cron + Dual Bounded Loops + HITL + Parallel Fan-Out):**  
   Demonstrates a scheduled orchestrator coordinating 6 Triad agents (`trend-researcher` $\rightarrow$ bounded `topic-planner` $\leftrightarrow$ `topic-critic` loop $\rightarrow$ bounded `article-writer` [with RAG/Web MCP] $\leftrightarrow$ `article-critic` loop $\rightarrow$ HITL `approve()` fallback $\rightarrow$ parallel `social-adapter` publishing across LinkedIn, Reddit, GitHub, Substack, Medium, and Facebook). Non-technical editors modify platform formatting in `social_adapter.agent.md` while operators tune retry limits and active platforms in `.meta.toml`.

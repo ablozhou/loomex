@@ -35,9 +35,9 @@ flowchart TD
 
 ```toml
 [paths]
-agents = ["agents"]
+meta = ["meta"]
 flows = ["flows", "shared/flows"]
-prompts = ["prompts", "shared/prompts"]
+agents = ["agents", "shared/agents"]
 ```
 
 1. 在 Agent 根目录查找已发布的 `*.meta.toml`、`*.meta.yaml` 和 `*.meta.json`，按 ID 建索引。同 ID 或同一目录下同名多格式会报错。三种格式共用字段和默认值。
@@ -58,8 +58,8 @@ version = "1.0.0"
 flow = "flows/report.py"
 
 [bindings.steps]
-draft = "prompts/report.agent.md#draft"
-polish = "shared/prompts/style.agent.md#edit"
+draft = "agents/report.agent.md#draft"
+polish = "shared/agents/style.agent.md#edit"
 
 [context]
 required = ["work_context"]
@@ -88,7 +88,7 @@ optional = ["personal_preferences"]
 
 每个新任务回合开始一次运行，审批回复关联原运行。离开 A 时由应用结束 A 的有效任职关系。失业期间 `work_context` 可以缺失。进入 B 后，即使沿用旧会话也按 B 解析，独立有效的个人偏好仍可使用。追踪评估时间、发布修订、作用域和上下文版本，以核对历史决定。
 
-年龄评估使用出生日期和评估日期。组织门槛可保存在运行时固定的 `meta.params.min_age`。生日改变下次评估的事实，修订政策改变门槛版本。若要生日当天通知，由调度方触发一次新评估。
+年龄评估使用出生日期和评估日期。组织门槛可保存在运行时固定的 `flow.params["min_age"]`。生日改变下次评估的事实，修订政策改变门槛版本。若要生日当天通知，由调度方触发一次新评估。
 
 ---
 
@@ -100,13 +100,13 @@ optional = ["personal_preferences"]
 
 | 接口 | 调用语义 | 宿主校验 |
 | :--- | :--- | :--- |
-| `ask(step, variables, schema=None, *, candidates=None)` | 渲染绑定步骤，连同有效上下文调用异步模型适配器。 | 按 Draft 2020-12 JSON Schema 验证回复；路由模式自带结果 schema。 |
-| `call(agent_id, inputs, schema=None)` | 执行子任务，将结果返回父流程。 | 检查声明与部署授权、输入输出 schema、调用深度。 |
-| `tool(uri, params)` | 执行按 URI 注册的异步处理函数。 | 需要清单声明、宿主授权和已注册的 handler。 |
-| `approve(payload)` | 等待审批回调，或通过 CLI `--interactive` 确认。 | 必须返回布尔值。未配置回调时报 `approval_unavailable`。 |
-| `meta.params` | 读取已加载发布版本的参数。 | 每次返回独立副本。 |
+| `flow.ask(step, variables, schema=None, *, candidates=None)` | 渲染绑定步骤，连同有效上下文调用异步模型适配器。 | 按 Draft 2020-12 JSON Schema 验证回复；路由模式自带结果 schema。 |
+| `flow.call(agent_id, inputs, schema=None)` | 执行子任务，将结果返回父流程。 | 检查声明与部署授权、输入输出 schema、调用深度。 |
+| `flow.tool(uri, params)` | 执行按 URI 注册的异步处理函数。 | 需要清单声明、宿主授权和已注册的 handler。 |
+| `flow.approve(payload)` | 等待审批回调，或通过 CLI `--interactive` 确认。 | 必须返回布尔值。未配置回调时报 `approval_unavailable`。 |
+| `flow.params` | 读取已加载发布版本的参数。 | 每次返回独立副本。 |
 
-Python 入口为 `async def run(inputs)`。输入必须是 JSON 对象，输出可为任意 JSON 值。可通过 `schemas.input` 和 `schemas.output` 声明契约。按描述路由时，各候选在 `agent.description` 声明专长。宿主取本次候选、`security.allowed_sub_agents` 和部署授权的交集。模型仅看到有效描述，返回值必须是 `{"agent":"合法ID"}` 或 `{"question":"非空白问题"}` 之一。交集为空报 `permission_denied`。只有执行 `call` 才会启动子任务。
+Python 入口为 `async def run(flow, inputs)`，由宿主为每次运行显式传入独立的 `FlowContext`，无隐式全局状态。输入必须是 JSON 对象，输出可为任意 JSON 值。可通过 `schemas.input` 和 `schemas.output` 声明契约。按描述路由时，各候选在 `agent.description` 声明专长。宿主取本次候选、`security.allowed_sub_agents` 和部署授权的交集。模型仅看到有效描述，返回值必须是 `{"agent":"合法ID"}` 或 `{"question":"非空白问题"}` 之一。交集为空报 `permission_denied`。只有执行 `flow.call` 才会启动子任务。
 
 宿主的 `max_host_calls` 默认 100，`max_call_depth` 默认 12，根深度为 0。四个动词每执行一次消耗一个共享预算单位。CLI 的 `--timeout SECONDS` 可终止执行纯计算的 worker；嵌入式执行使用宿主事件循环。稳定错误码包括 `invalid_project`、`invalid_input`、`invalid_output`、`unknown_agent`、`unknown_step`、`context_required`、`permission_denied`、`budget_exceeded`、`approval_unavailable`、`model_unavailable`、`model_error`、`replay_mismatch`、`flow_error` 和 `timeout`。
 
@@ -127,7 +127,7 @@ Python 入口为 `async def run(inputs)`。输入必须是 JSON 对象，输出�
 
 第 2.2 节给出了完整的绑定示例。本地加载器支持 `agent`、`bindings`、`params`、`schemas`、`context`、`security` 六个顶级映射，未知字段报错。三种格式必须能解码为键唯一、兼容 JSON 的数据。`agent.id` 必填，`version` 默认 `"0"`，描述默认为空。重新加载项目才会采用新发布的定义。修订摘要包含规范化清单、已选提示词文本和 flow 源码。
 
-本地 CLI 从可信宿主文件读取授权和用户上下文；嵌入应用直接提供这些对象。Agent 任务输入不能赋予部署权限。参见[示例宿主配置](../examples/review/host.json)。
+本地 CLI 从可信系统配置文件读取安全策略和用户上下文；嵌入应用直接提供这些对象。Agent 任务输入不能赋予部署权限。参见[示例系统配置](../examples/doc_review/mock_data/system.json)。
 
 ### 4.2 宿主与 worker 的 RPC 信封（规划）
 ```json
@@ -220,11 +220,11 @@ class SandboxProviderSPI(Protocol):
 
 | 路径 | 职责 |
 | --- | --- |
-| `loomex/loader.py` | 清单规范化、资源绑定、Markdown 步骤和 Python AST 检查。 |
-| `loomex/runtime.py` | 上下文 provider、任务级执行帧、四个动词、授权和预算。 |
-| `loomex/models.py`、`loomex/testing.py` | 模型适配、顺序回放和实际请求记录。 |
-| `loomex/cli.py`、`loomex/errors.py` | 检查、运行、JSON 诊断、错误码和可选的 worker 超时。 |
-| `examples/review/`、`tests/` | 可运行的三 Agent 示例及回归测试。 |
+| `loomex/loader.py`、`loomex/schemas.py` | 清单规范化、JSON Schema 校验、资源绑定、Markdown 步骤和 Python AST 检查。 |
+| `loomex/runtime.py` | 上下文 provider、任务级 `FlowContext`、黑白名单权限和预算。 |
+| `loomex/models.py`、`loomex/testing.py` | 模型适配、多模型回退、顺序回放和实际请求记录。 |
+| `loomex/cli.py`、`loomex/errors.py` | `check`（含 `--details`）、`vars`、`run`、JSON 诊断、错误码和可选的 worker 超时。 |
+| `templates/`、`examples/`、`tests/` | 可直接复制的配置模板、可运行示例（`summarize`、`doc_review`）及回归测试。 |
 
 ### 7.2 实施里程碑
 * **1. Python 本地核心。** 清单和提示词解析、上下文选择与组装、静态检查、SDK、回放测试和评审示例。

@@ -1,9 +1,0 @@
-agent:
-  id: change-review
-  description: Assess a proposed change, its risk, and its rollback plan.
-bindings:
-  steps:
-    review: prompts/review.agent.md#change
-context:
-  required: [work_context]
-  optional: [personal_preferences]

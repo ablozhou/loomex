@@ -1,0 +1,21 @@
+# loomex agent security policy template (supports .toml / .yaml / .json)
+
+# "allow" (default): trust manifest [security] unless listed in deny
+# "deny" (strict): require explicit allowlist entry
+default_policy = "allow"
+
+[global.allow]
+children = []
+tools = []
+
+[global.deny]
+children = []
+tools = []
+
+[agents.example-agent.allow]
+children = []
+tools = []
+
+[agents.example-agent.deny]
+children = []
+tools = []

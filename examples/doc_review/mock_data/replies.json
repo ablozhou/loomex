@@ -1,0 +1,25 @@
+[
+  {
+    "agent": "critic",
+    "step": "evaluate",
+    "result": {
+      "passed": false,
+      "feedback": "Fix grammar: 'let developer' -> 'lets developers', 'Python flow' -> 'Python flows'."
+    }
+  },
+  {
+    "agent": "editor",
+    "step": "fix",
+    "result": {
+      "text": "Loomex lets developers write simple Python flows without heavy boilerplate."
+    }
+  },
+  {
+    "agent": "critic",
+    "step": "evaluate",
+    "result": {
+      "passed": true,
+      "feedback": "Clear and grammatically correct."
+    }
+  }
+]

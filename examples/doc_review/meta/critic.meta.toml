@@ -1,0 +1,14 @@
+[agent]
+id = "critic"
+version = "1.0.0"
+description = "Evaluate document clarity and correctness."
+
+[bindings.steps]
+evaluate = "agents/doc_review.agent.md#evaluate"
+
+[input.vars]
+text = { type = "string", minLength = 1, required = true, description = "Document text to evaluate." }
+
+[output.vars]
+passed = { type = "boolean", required = true, description = "Whether the text passes quality checks." }
+feedback = { type = "string", required = true, description = "Specific issues or approval note." }

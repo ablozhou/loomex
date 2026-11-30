@@ -1,0 +1,29 @@
+# loomex agent manifest template (supports *.meta.toml / *.meta.yaml / *.meta.json)
+
+[agent]
+id = "example-agent" # Required: unique agent ID matching ^[A-Za-z0-9_][\w.-]*$
+version = "1.0.0"    # Optional: release version (defaults to "0")
+description = "Briefly describe this agent's role for routing and discovery."
+
+[bindings]
+flow = "flows/example.py" # Optional: bound flow script (omit for prompt-only or stem match)
+
+[bindings.steps]
+step_one = "agents/example.agent.md#step_one" # Logical step -> file#heading
+
+[context]
+required = ["work_context"]         # Required context slots before entering flow
+optional = ["personal_preferences"] # Optional context slots
+
+[security]
+allowed_sub_agents = [] # Sub-agent IDs this agent may call
+allowed_mcp_tools = []  # Tool URIs this agent may invoke
+
+[params]
+max_retries = 3 # Read-only policy parameters accessed via flow.params
+
+[input.vars]
+request = { type = "string", minLength = 1, required = true, description = "User request text." }
+
+[output.vars]
+summary = { type = "string", required = true, description = "Result summary." }
