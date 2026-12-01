@@ -3,19 +3,21 @@
 </p>
 
 <p align="center">
-  <strong>极简多 Agent 编排框架</strong>
+  <strong>全功能极简多 Agent 框架</strong>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+">
   <a href="README.md"><img src="https://img.shields.io/badge/Language-English-blue.svg" alt="English Readme"></a>
-  <a href="docs/PRD_cn.md"><img src="https://img.shields.io/badge/PRD-产品需求-brightgreen.svg" alt="PRD"></a>
-  <a href="docs/ARCHITECTURE_cn.md"><img src="https://img.shields.io/badge/Architecture-架构设计-orange.svg" alt="Architecture"></a>
-  <a href="docs/DEVELOPMENT_cn.md"><img src="https://img.shields.io/badge/Developer-开发文档-purple.svg" alt="Developer Guide"></a>
+  <a href="docs/PRD_CN.md"><img src="https://img.shields.io/badge/PRD-产品需求-brightgreen.svg" alt="PRD"></a>
+  <a href="docs/ARCHITECTURE_CN.md"><img src="https://img.shields.io/badge/Architecture-架构设计-orange.svg" alt="Architecture"></a>
+  <a href="docs/DEVELOPMENT_CN.md"><img src="https://img.shields.io/badge/Developer-开发文档-purple.svg" alt="Developer Guide"></a>
 </p>
 
-loomex 是一个极简的多 Agent 编排框架。不同于 ADK、LangGraph、CrewAI、MAF、Temporal 等重型框架，它只需简单的原生代码即可编排复杂流程，并将**功能提示词** `.agent.md`、支持 Python / TypeScript / JavaScript / Lua 的多语言**流程编排**与支持 TOML / YAML / JSON 的**运维配置** `meta` 彻底分离。只需一个模型步骤的专家，写一份 meta 和一份 Markdown 即可；未来还可与分布式框架 **octpex** 及安全隔离框架 **AbloEx** 结合扩展。
+loomex 是一个极简的多 Agent 编排框架。不同于 ADK、LangGraph、CrewAI、MAF、Temporal 等重型框架，它用简单的原生代码即可编排复杂流程，并实现清晰的职责分离：**工程师**用 Python / TypeScript / JavaScript / Lua 编写流程编排，**运维**通过 TOML / YAML / JSON（`meta`）配置资源与权限，**提示词运营**用 `.agent.md` 维护技能提示词。
+
+对于仅需单步模型调用的专家 Agent，只需一份 meta 配置和一份 Markdown 即可运行；未来还可与分布式框架 **octpex** 及安全隔离框架 **AbloEx** 结合扩展。
 
 ## 1. 运行示例
 
@@ -65,8 +67,8 @@ async def run(flow, inputs):
 | `flow.ask(step, variables, schema=None)` | 渲染绑定的 Markdown 步骤，并取得模型返回的 JSON 值。 |
 | `flow.ask(step, variables, candidates=[...])` | 返回 `{"agent":"id"}` 或 `{"question":"..."}`，两者只取其一。 |
 | `flow.call(agent_id, inputs, schema=None)` | 执行子 Agent，并将其 JSON 结果返回给调用者。 |
-| `flow.tool(uri, params)` | 调用宿主注册且已获授权的异步工具。 |
-| `flow.approve(payload)` | 等待宿主回调或终端用户返回布尔决定。 |
+| `flow.tool(uri, params)` | 调用执行引擎注册且已获授权的异步工具。 |
+| `flow.approve(payload)` | 等待系统审批回调或终端用户返回布尔决定。 |
 
 ## 3. 绑定 Agent
 
@@ -102,7 +104,9 @@ async def handle_request(project, system_config_path, user_id, inputs):
     return await runtime.run("doc-review", inputs, principal=user_id)
 ```
 
-宿主从已认证会话取得用户身份。即使会话 ID 相同，每个新任务也重新组装上下文。当前请求通过 `run` 的输入传递，历史消息、摘要和检索结果通过 context provider 提供，才能按来源范围筛选。CLI 的 `--principal` 和 `--system` 由受信任的本地操作者指定。参见[Mock 系统配置](examples/doc_review/mock_data/system.json)。
+主系统从已认证会话取得用户身份。即使会话 ID 相同，每个新任务也重新组装上下文。当前请求通过 `run` 的输入传递，历史消息、摘要和检索结果通过 context provider 提供，才能按来源范围筛选。CLI 的 `--principal` 和 `--system` 由受信任的本地操作者指定。参见[Mock 系统配置](examples/doc_review/mock_data/system.json)。
+
+如需启用 RAG，只需在系统配置中设置 `[embedding]`（`http` `/v1/embeddings` 或 `script` 本地 ONNX 模型）与 `[retrieval]`（内置零依赖 `sqlite_fts` / `sqlite_hybrid` 配合 `data_dir` 自动语义切片入库，或接入 `llamaindex` / `script` 外部 RAG 框架），即可自动注册 `rag://query` 与 `rag://fetch` 渐进式检索工具。参见[销售额检索 RAG 示例](examples/sales_query/README_CN.md)。
 
 ## 5. 测试与运行限制
 
@@ -110,6 +114,6 @@ async def handle_request(project, system_config_path, user_id, inputs):
 python -m unittest discover -s tests -v
 ```
 
-用 `loomex.testing.mock_flow` 在进程内回放回复，可从 `runtime.model.requests` 查看实际发送给模型的提示词、候选和上下文。在宿主配置中设置 `max_host_calls` 和 `max_call_depth`。CLI 参数 `--timeout 30` 表示 30 秒后终止 worker，对纯 Python 计算也有效。`--interactive` 启用终端审批。CLI 失败时返回非零退出码，诊断包含稳定的错误码。
+用 `loomex.testing.mock_flow` 在进程内回放回复，可从 `runtime.model.requests` 查看实际发送给模型的提示词、候选和上下文。在系统配置中设置 `max_calls` 和 `max_call_depth`。CLI 参数 `--timeout 30` 表示 30 秒后终止 worker，对纯 Python 计算也有效。`--interactive` 启用终端审批。CLI 失败时返回非零退出码，诊断包含稳定的错误码。
 
 0.1 版面向本地可信 Python 流程，worker 超时用于限制进程运行时间。跨重启恢复、第三方代码隔离、原生 MCP 传输、TypeScript/Lua 执行器，以及 octpex 等分布式后端属于后续路线图。

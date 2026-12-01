@@ -11,7 +11,16 @@ from uuid import uuid4
 from jsonschema import Draft202012Validator, SchemaError, ValidationError
 
 from .errors import LoomexError
+from .knowledge import (
+    HTTPEmbeddingProvider,
+    LlamaIndexRetrievalProvider,
+    SQLiteRetrievalProvider,
+    ScriptEmbeddingProvider,
+    ingest_directory,
+    load_entrypoint,
+)
 from .loader import Project, TOKEN, read_config
+from .mcp import MCPServerClient
 from .models import ChatModel, FallbackModel
 from .schemas import SECURITY_SCHEMA, SYSTEM_SCHEMA, validate_config
 
@@ -56,7 +65,7 @@ class LocalContext:
     def authorized(self, principal, scope):
         return scope is None or scope in self.users.get(principal, {}).get("grants", [])
 
-    def resolve(self, principal, scope, slots, as_of):
+    def resolve(self, principal, scope, slots, as_of, *, detail="full"):
         user = self.users.get(principal, {})
         eligible = {"personal"}
         if scope and self.authorized(principal, scope):
@@ -64,10 +73,31 @@ class LocalContext:
         result = {}
         for item in user.get("items", []):
             tags = item.get("scopes")
+            valid_from = item.get("valid_from")
+            valid_until = item.get("valid_until")
+            if valid_from and as_of < valid_from:
+                continue
+            if valid_until and as_of >= valid_until:
+                continue
             if (item.get("slot") in slots and item.get("revision") and isinstance(tags, list)
                     and tags and all(isinstance(t, str) and t for t in tags) and set(tags) <= eligible):
-                result.setdefault(item["slot"], []).append(deepcopy(item))
+                if detail == "reference":
+                    entry = {"slot": item["slot"], "revision": item["revision"], "scopes": list(tags)}
+                elif detail == "summary":
+                    summary = item.get("summary") or str(item.get("text", ""))[:200]
+                    entry = {"slot": item["slot"], "revision": item["revision"], "scopes": list(tags), "summary": summary}
+                else:
+                    entry = deepcopy(item)
+                result.setdefault(item["slot"], []).append(entry)
         return result
+
+    def expand(self, content_ref):
+        """Return full item data matching a revision or id reference."""
+        for user in self.users.values():
+            for item in user.get("items", []):
+                if item.get("revision") == content_ref or item.get("id") == content_ref:
+                    return deepcopy(item)
+        return None
 
 
 @dataclass
@@ -104,7 +134,7 @@ class FlowContext:
         frame = self._frame
         frame.runtime.check_scope(frame.run)
         if frame.run.remaining <= 0:
-            raise LoomexError("budget_exceeded", "Host call budget exhausted")
+            raise LoomexError("budget_exceeded", "Execution engine call budget exhausted")
         frame.run.remaining -= 1
         frame.runtime.log(frame, verb, **detail)
         return frame
@@ -155,16 +185,26 @@ class FlowContext:
         return validate(result, schema, "invalid_output")
 
     async def tool(self, uri, params):
-        """Invoke an authorized host-registered async tool handler."""
+        """Invoke an authorized system-registered async tool handler or configured MCP server tool."""
         frame = self._dispatch("tool", uri=uri)
-        if not isinstance(uri, str) or uri not in frame.runtime.allowed(frame.agent, "tools") or uri not in frame.runtime.tools:
+        if not isinstance(uri, str) or uri not in frame.runtime.allowed(frame.agent, "tools"):
             raise LoomexError("permission_denied", f"Tool unavailable: {uri}")
-        value = await frame.runtime.tools[uri](as_object(params))
+        payload = as_object(params)
+        if uri in frame.runtime.tools:
+            value = await frame.runtime.tools[uri](payload)
+        elif uri.startswith("mcp://") and "/" in uri[6:]:
+            server_name, tool_name = uri[6:].split("/", 1)
+            client = frame.runtime._mcp_clients.get(server_name)
+            if client is None:
+                raise LoomexError("permission_denied", f"Tool unavailable: {uri}")
+            value = await client.call_tool(tool_name, payload)
+        else:
+            raise LoomexError("permission_denied", f"Tool unavailable: {uri}")
         frame.runtime.check_scope(frame.run)
         return json_value(value, "invalid_output")
 
     async def approve(self, payload):
-        """Await a boolean approval decision from the configured host handler."""
+        """Await a boolean approval decision from the configured approval handler."""
         frame = self._dispatch("approve")
         if frame.runtime.approval is None:
             raise LoomexError("approval_unavailable", "No approval handler configured")
@@ -176,24 +216,51 @@ class FlowContext:
 
 
 class Runtime:
-    """Host runtime executing loomex agents with scoped context, grants, and budgets."""
+    """Execution engine running user agents with scoped context, grants, and budgets."""
 
     def __init__(self, project, model, *, security=None, context=None, tools=None, approval=None,
-                 max_host_calls=100, max_call_depth=12, trace=None):
+                 mcp_servers=None, retrieval=None, observers=None, discovery=None,
+                 max_calls=100, max_call_depth=12, trace=None):
         self.project = project if isinstance(project, Project) else Project(project)
         self.model = model
         self.security = security if security is not None else {}
         self.context = context if context is not None else LocalContext()
-        self.tools = tools or {}
+        self.tools = dict(tools or {})
         self.approval = approval
-        if max_host_calls < 1 or max_call_depth < 0:
+        self._mcp_clients = {name: MCPServerClient(name, cfg) for name, cfg in (mcp_servers or {}).items()}
+        self.retrieval = retrieval
+        if retrieval is not None:
+            async def _rag_query(params):
+                extra = {"mode": params["mode"]} if "mode" in params else {}
+                return await retrieval.query(
+                    params.get("namespace", "default"), params["query"],
+                    filters=params.get("filters"), top_k=params.get("top_k", 10),
+                    detail=params.get("detail", "summary"), **extra,
+                )
+
+            async def _rag_fetch(params):
+                return await retrieval.fetch(params["ref"])
+
+            self.tools.setdefault("rag://query", _rag_query)
+            self.tools.setdefault("rag://fetch", _rag_fetch)
+        self.observers = list(observers or [])
+        self.discovery = discovery
+        if max_calls < 1 or max_call_depth < 0:
             raise ValueError("Invalid execution limits")
-        self.max_host_calls = max_host_calls
+        self.max_calls = max_calls
         self.max_call_depth = max_call_depth
         self.trace = trace
 
+    async def aclose(self):
+        """Close any active MCP subprocesses and retrieval connections."""
+        for client in self._mcp_clients.values():
+            await client.close()
+        if self.retrieval is not None and hasattr(self.retrieval, "close"):
+            self.retrieval.close()
+
     @classmethod
-    def from_config(cls, project, system_config=None, *, model=None, context=None, tools=None, approval=None, trace=None):
+    def from_config(cls, project, system_config=None, *, model=None, context=None, tools=None,
+                    approval=None, retrieval=None, observers=None, discovery=None, trace=None):
         """Build a Runtime from a TOML, YAML, or JSON system configuration file or mapping."""
         if system_config is None:
             config = {}
@@ -249,8 +316,53 @@ class Runtime:
                 else:
                     model = ChatModel()
         ctx = context if context is not None else LocalContext(config.get("users"))
+        base_dir = Path(system_config).resolve().parent if isinstance(system_config, (str, Path)) else None
+        if retrieval is None and "retrieval" in config:
+            emb_cfg = config.get("embedding")
+            embedding = None
+            if emb_cfg:
+                if emb_cfg["provider"] == "http":
+                    key_env = emb_cfg.get("api_key_env")
+                    embedding = HTTPEmbeddingProvider(
+                        url=emb_cfg.get("url"), model=emb_cfg.get("model"),
+                        api_key=os.getenv(key_env) if key_env else None,
+                    )
+                else:
+                    embedding = ScriptEmbeddingProvider(
+                        emb_cfg["script"], model_id=emb_cfg.get("model", "custom"), base_dir=base_dir
+                    )
+            ret_cfg = config["retrieval"]
+            r_prov = ret_cfg["provider"]
+            db_path = ret_cfg.get("db_path", ":memory:")
+            if db_path != ":memory:" and base_dir is not None and not Path(db_path).is_absolute():
+                db_path = str(base_dir / db_path)
+            if r_prov == "sqlite_fts":
+                retrieval = SQLiteRetrievalProvider(db_path)
+            elif r_prov == "sqlite_hybrid":
+                retrieval = SQLiteRetrievalProvider(db_path, embedding=embedding)
+            elif r_prov == "llamaindex":
+                factory = load_entrypoint(ret_cfg["script"], base_dir=base_dir)
+                retriever = factory(ret_cfg) if callable(factory) else factory
+                retrieval = LlamaIndexRetrievalProvider(retriever, default_namespace=ret_cfg.get("default_namespace", "default"))
+            else:
+                factory = load_entrypoint(ret_cfg["script"], base_dir=base_dir)
+                retrieval = factory(ret_cfg, embedding) if callable(factory) else factory
+            if ret_cfg.get("data_dir") and hasattr(retrieval, "index"):
+                chunker = load_entrypoint(ret_cfg["chunker"], base_dir=base_dir) if ret_cfg.get("chunker") else None
+                ingest_directory(
+                    retrieval,
+                    ret_cfg["data_dir"],
+                    namespace=ret_cfg.get("default_namespace", "default"),
+                    chunk_size=ret_cfg.get("chunk_size", 400),
+                    chunk_overlap=ret_cfg.get("chunk_overlap", 60),
+                    chunker=chunker,
+                    base_dir=base_dir,
+                )
+        mcp_servers = config.get("mcp", {}).get("servers")
         return cls(project, model, security=security, context=ctx, tools=tools,
-                   approval=approval, max_host_calls=config.get("max_host_calls", 100),
+                   approval=approval, mcp_servers=mcp_servers, retrieval=retrieval,
+                   observers=observers, discovery=discovery,
+                   max_calls=config.get("max_calls", 100),
                    max_call_depth=config.get("max_call_depth", 12), trace=trace)
 
     def log(self, frame, event, **data):
@@ -271,7 +383,7 @@ class Runtime:
         if scope is None:
             scope = self.context.current(principal)
         now = datetime.now(timezone.utc).isoformat()
-        run = Run(principal, scope, session or uuid4().hex, uuid4().hex, now, self.max_host_calls, {})
+        run = Run(principal, scope, session or uuid4().hex, uuid4().hex, now, self.max_calls, {})
         self.check_scope(run)
         agent = self.project.agents[agent_id]
         slots = set()
@@ -286,7 +398,21 @@ class Runtime:
             allowed = self.allowed(current, "children")
             pending.extend(self.project.agents[i] for i in allowed)
         run.slots = deepcopy(self.context.resolve(principal, scope, slots, now))
-        return await self.invoke(agent, inputs, run, 0)
+        try:
+            result = await self.invoke(agent, inputs, run, 0)
+        except Exception as exc:
+            for obs in self.observers:
+                await obs.on_run_complete({
+                    "agent_id": agent_id, "trace_id": run.trace, "session_id": run.session,
+                    "principal": principal, "scope": scope, "as_of": now, "status": "error", "error": str(exc),
+                })
+            raise
+        for obs in self.observers:
+            await obs.on_run_complete({
+                "agent_id": agent_id, "trace_id": run.trace, "session_id": run.session,
+                "principal": principal, "scope": scope, "as_of": now, "status": "ok", "output": result,
+            })
+        return result
 
     def allowed(self, agent, kind):
         declared = set(agent.children if kind == "children" else agent.tools)

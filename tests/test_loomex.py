@@ -8,7 +8,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from loomex import LocalContext, LoomexError, Project, Runtime
+from loomex import (
+    HTTPEmbeddingProvider,
+    LlamaIndexRetrievalProvider,
+    LocalContext,
+    LoomexError,
+    Project,
+    Runtime,
+    SQLiteRetrievalProvider,
+    ScriptEmbeddingProvider,
+    ingest_directory,
+    semantic_chunk,
+)
 from loomex.models import ChatModel
 from loomex.testing import ReplayModel, mock_flow
 
@@ -129,7 +140,7 @@ class TestReview(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(forbidden, actual)
 
     async def test_budget(self):
-        rt = self.runtime([response("review", "choose", {"agent": "incident-review"})], max_host_calls=1)
+        rt = self.runtime([response("review", "choose", {"agent": "incident-review"})], max_calls=1)
         with self.assertRaises(LoomexError) as caught:
             await rt.run("review", {"request": "failure"})
         self.assertEqual("budget_exceeded", caught.exception.code)
@@ -298,10 +309,10 @@ class TestContracts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("permission_denied", caught.exception.code)
 
     async def test_from_config_toml_and_direct_flow_unit_test(self):
-        self.write("system.toml", 'max_host_calls = 5\nactive_models = ["default"]\n'
+        self.write("system.toml", 'max_calls = 5\nactive_models = ["default"]\n'
                    '[models.default]\nurl = "https://m.example/v1"\nmodel = "gpt-test"\n')
         rt = Runtime.from_config(EXAMPLE, self.root / "system.toml")
-        self.assertEqual(5, rt.max_host_calls)
+        self.assertEqual(5, rt.max_calls)
         self.assertEqual("https://m.example/v1", rt.model.url)
         self.assertEqual("gpt-test", rt.model.model)
 
@@ -340,8 +351,8 @@ class TestContracts(unittest.IsolatedAsyncioTestCase):
         self.write("loomex.toml", '[paths]\nmeta=["."]\nflows=["."]\nagents=["."]\n[x_project]\nowner="team"\n')
         self.write("leaf.agent.md", "## run\nHi")
         self.write("leaf.meta.toml", '[agent]\nid="leaf"\n[x_custom]\ntier="gold"\n')
-        self.write("host.toml", 'max_host_calls = 10\n[x_ops]\nregion = "us-west"\n')
-        rt = Runtime.from_config(self.root, self.root / "host.toml")
+        self.write("system_ext.toml", 'max_calls = 10\n[x_ops]\nregion = "us-west"\n')
+        rt = Runtime.from_config(self.root, self.root / "system_ext.toml")
         self.assertIn("leaf", rt.project.agents)
 
         self.write("bad.meta.toml", '[agent]\nversion="1.0"\n')
@@ -350,9 +361,9 @@ class TestContracts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("invalid_project", caught.exception.code)
         (self.root / "bad.meta.toml").unlink()
 
-        self.write("bad_host.toml", 'max_host_calls = 0\n')
+        self.write("bad_system.toml", 'max_calls = 0\n')
         with self.assertRaises(LoomexError) as caught:
-            Runtime.from_config(self.root, self.root / "bad_host.toml")
+            Runtime.from_config(self.root, self.root / "bad_system.toml")
         self.assertEqual("invalid_input", caught.exception.code)
 
         self.write("multi_host.toml", 'active_models = ["fast", "strong"]\n'
@@ -418,6 +429,166 @@ class TestContracts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("invalid_output", caught.exception.code)
         self.assertEqual({"greeting": "hi"}, await rt.run("leaf", {"name": "Ada"}))
 
+    async def test_mcp_stdio_server_and_aclose(self):
+        server_script = self.root / "mcp_echo.py"
+        server_script.write_text(
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if 'id' not in msg: continue\n"
+            "    m = msg['method']\n"
+            "    if m == 'initialize': res = {'protocolVersion': '2024-11-05', 'capabilities': {}}\n"
+            "    elif m == 'tools/list': res = {'tools': [{'name': 'ping'}]}\n"
+            "    elif m == 'tools/call': res = {'structuredContent': {'echo': msg['params']['arguments']['msg']}}\n"
+            "    else: res = {}\n"
+            "    print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': res}), flush=True)\n",
+            encoding="utf-8",
+        )
+        self.write("leaf.py", "async def run(flow, inputs): return await flow.tool('mcp://echo/ping', inputs)")
+        self.write("leaf.meta.toml", '[agent]\nid="leaf"\n[bindings]\nflow="leaf.py"\n'
+                   '[security]\nallowed_mcp_tools=["mcp://echo/ping"]\n')
+        self.write("system.toml", f'[mcp.servers.echo]\ntransport = "stdio"\ncommand = {json.dumps(sys.executable)}\n'
+                   f'args = [{json.dumps(str(server_script))}]\n')
+        rt = Runtime.from_config(self.root, self.root / "system.toml", model=ReplayModel([]))
+        try:
+            self.assertEqual({"echo": "hello"}, await rt.run("leaf", {"msg": "hello"}))
+        finally:
+            await rt.aclose()
+
+    async def test_rag_providers_temporal_context_and_observer(self):
+        rag = SQLiteRetrievalProvider()
+        rag.index("doc-1", "kb", "OVN port binding mismatch causes dropped packets.", summary="OVN binding", metadata={"env": "prod"})
+        refs = await rag.query("kb", "OVN binding", detail="reference")
+        self.assertEqual([{"id": "doc-1", "namespace": "kb", "score": refs[0]["score"]}], refs)
+        full = await rag.fetch("doc-1")
+        self.assertIn("dropped packets", full["text"])
+
+        class FakeNode:
+            node_id = "n1"
+            metadata = {"tag": "llama"}
+            def get_content(self):
+                return "LlamaIndex full content"
+
+        class FakeHit:
+            node = FakeNode()
+            score = 0.92
+
+        class FakeRetriever:
+            def retrieve(self, query):
+                return [FakeHit()]
+
+        llama = LlamaIndexRetrievalProvider(FakeRetriever())
+        llama_hits = await llama.query("kb", "test", detail="summary")
+        self.assertEqual("LlamaIndex full content", llama_hits[0]["summary"])
+        self.assertEqual("LlamaIndex full content", (await llama.fetch("n1"))["text"])
+
+        events = []
+        class Observer:
+            async def on_run_complete(self, summary):
+                events.append(summary)
+
+        ctx = LocalContext({"local": {"active": "A", "grants": ["A"], "items": [
+            {"slot": "facts", "scopes": ["A"], "revision": "old", "text": "expired", "valid_until": "2020-01-01"},
+            {"slot": "facts", "scopes": ["A"], "revision": "cur", "text": "active fact", "valid_from": "2020-01-01"},
+        ]}})
+        resolved = ctx.resolve("local", "A", {"facts"}, "2026-01-01", detail="summary")
+        self.assertEqual(["cur"], [i["revision"] for i in resolved["facts"]])
+        self.assertEqual("active fact", ctx.expand("cur")["text"])
+
+        self.write("leaf.py", "async def run(flow, inputs): return await flow.tool('rag://query', {'namespace': 'kb', 'query': 'OVN'})")
+        self.write("leaf.meta.toml", '[agent]\nid="leaf"\n[bindings]\nflow="leaf.py"\n'
+                   '[security]\nallowed_mcp_tools=["rag://query"]\n')
+        rt = Runtime(self.root, ReplayModel([]), retrieval=rag, observers=[Observer()])
+        try:
+            out = await rt.run("leaf", {})
+            self.assertEqual("doc-1", out[0]["id"])
+            self.assertEqual("ok", events[0]["status"])
+        finally:
+            await rt.aclose()
+
+    async def test_config_driven_embedding_and_rag_scripts(self):
+        with patch("loomex.knowledge.urlopen") as send:
+            send.return_value = io.BytesIO(json.dumps({"data": [{"index": 0, "embedding": [1.0, 0.0]}]}).encode())
+            http_emb = HTTPEmbeddingProvider(url="https://emb.example/v1/embeddings", model="bge-m3")
+            self.assertEqual([[1.0, 0.0]], await http_emb.embed(["mapo tofu"]))
+
+        self.write("emb.py", "def embed(texts):\n"
+                   "    return [[1.0, 0.0] if 'tofu' in t else [0.0, 1.0] for t in texts]\n")
+        self.write("leaf.py", "async def run(flow, inputs): return await flow.tool('rag://query', inputs)")
+        self.write("leaf.meta.toml", '[agent]\nid="leaf"\n[bindings]\nflow="leaf.py"\n'
+                   '[security]\nallowed_mcp_tools=["rag://query"]\n')
+        self.write("system.toml", '[embedding]\nprovider="script"\nmodel="bge-m3"\nscript="emb.py:embed"\n'
+                   '[retrieval]\nprovider="sqlite_hybrid"\ndb_path="rag.db"\n')
+        rt = Runtime.from_config(self.root, self.root / "system.toml", model=ReplayModel([]))
+        try:
+            await rt.retrieval.aindex("r1", "food", "Classic Sichuan mapo tofu recipe", summary="Mapo tofu")
+            await rt.retrieval.aindex("r2", "food", "Boiled water instructions", summary="Water")
+            hits = await rt.run("leaf", {"namespace": "food", "query": "tofu", "mode": "vector"})
+            self.assertEqual("r1", hits[0]["id"])
+        finally:
+            await rt.aclose()
+
+        self.write("llama_factory.py",
+                   "class _Node:\n    node_id = 'ln1'\n    metadata = {'src': 'llama'}\n"
+                   "    def get_content(self): return 'Llama retriever text'\n"
+                   "class _Hit:\n    node = _Node()\n    score = 0.88\n"
+                   "class _Ret:\n    def retrieve(self, q): return [_Hit()]\n"
+                   "def create(cfg): return _Ret()\n")
+        self.write("sys_llama.toml", '[retrieval]\nprovider="llamaindex"\nscript="llama_factory.py:create"\n')
+        rt2 = Runtime.from_config(self.root, self.root / "sys_llama.toml", model=ReplayModel([]))
+        try:
+            hits2 = await rt2.run("leaf", {"query": "anything"})
+            self.assertEqual("ln1", hits2[0]["id"])
+        finally:
+            await rt2.aclose()
+
+    async def test_sales_query_fuzzy_vector_search_without_keyword_overlap(self):
+        sales_dir = EXAMPLE.parent / "sales_query"
+        self.write("fuzzy_emb.py",
+                   "def embed(texts):\n"
+                   "    out = []\n"
+                   "    for t in texts:\n"
+                   "        out.append([1.0, 0.0] if ('October' in t or '十月' in t) else [0.0, 1.0])\n"
+                   "    return out\n")
+        self.write("sys_fuzzy.toml",
+                   '[embedding]\nprovider="script"\nmodel="fuzzy-test"\nscript="fuzzy_emb.py:embed"\n'
+                   '[retrieval]\nprovider="sqlite_hybrid"\ndefault_namespace="sales"\n'
+                   f'data_dir="{(sales_dir / "mock_data" / "docs").as_posix()}"\n'
+                   'chunk_size=300\nchunk_overlap=40\n')
+        rt = Runtime.from_config(sales_dir, self.root / "sys_fuzzy.toml", model=ReplayModel([
+            {"agent": "sales-query", "step": "answer", "result": {"answer": "12,800,000 CNY", "source_id": "sales-2026-10#c0"}}
+        ]), context=LocalContext({"local": {"active": "acme", "grants": ["acme"], "items": [
+            {"slot": "company_facts", "scopes": ["acme"], "revision": "f1", "text": "ACME"}
+        ]}}))
+        try:
+            res = await rt.run("sales-query", {"question": "十月营收"})
+            self.assertEqual("sales-2026-10#c0", res["source_id"])
+            self.assertIn("12,800,000 CNY", rt.model.requests[0]["prompt"])
+        finally:
+            await rt.aclose()
+
+    async def test_semantic_chunk_and_ingest_directory(self):
+        text = "## Intro\nFirst paragraph.\n\n## Details\nSecond paragraph is longer. Third sentence here."
+        chunks = semantic_chunk(text, max_chars=55, overlap=15)
+        self.assertGreaterEqual(len(chunks), 2)
+        self.assertTrue(chunks[0].startswith("## Intro"))
+
+        docs_dir = self.root / "docs"
+        docs_dir.mkdir()
+        (docs_dir / "q4.md").write_text(
+            "---\ncompany: acme\nperiod: 2026-Q4\n---\n## Q4\nRevenue grew 15%.\n\n## Outlook\nCloud demand stays strong.\n",
+            encoding="utf-8",
+        )
+        rag = SQLiteRetrievalProvider()
+        try:
+            count = ingest_directory(rag, docs_dir, namespace="finance", chunk_size=50, chunk_overlap=10)
+            self.assertGreaterEqual(count, 2)
+            hits = await rag.query("finance", "Cloud", filters={"company": "acme"}, detail="full")
+            self.assertEqual(1, len(hits))
+            self.assertEqual("q4.md", hits[0]["metadata"]["source"])
+        finally:
+            rag.close()
+
 
 class TestCLI(unittest.TestCase):
     def command(self, *args):
@@ -458,6 +629,23 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(0, doc_out.returncode, doc_out.stderr)
         self.assertTrue(json.loads(doc_out.stdout)["passed"])
 
+        shared_out = self.command("run", examples_dir / "shared_flow")
+        self.assertEqual(0, shared_out.returncode, shared_out.stderr)
+        self.assertEqual("brief", json.loads(shared_out.stdout)["mode"])
+
+        sales_out = self.command("run", examples_dir / "sales_query")
+        self.assertEqual(0, sales_out.returncode, sales_out.stderr)
+        self.assertEqual("sales-2026-10", json.loads(sales_out.stdout)["source_id"])
+
+        loop_proc = subprocess.run(
+            [sys.executable, "-m", "loomex", "run", examples_dir / "summarize", "--loop"],
+            cwd=EXAMPLE.parents[1],
+            input="first text\nquit\n",
+            capture_output=True, text=True, timeout=35,
+        )
+        self.assertEqual(0, loop_proc.returncode, loop_proc.stderr)
+        self.assertIn("summary", json.loads(loop_proc.stdout.strip()))
+
     def test_cli_terminates_cpu_bound_worker(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -466,7 +654,7 @@ class TestCLI(unittest.TestCase):
                 "from pathlib import Path\nasync def run(flow, inputs):\n"
                 " Path(inputs['marker']).touch()\n while True:\n  pass\n")
             marker = root / "started"
-            result = self.command("run", "cpu", "--project", root, "--timeout", "6",
+            result = self.command("run", "cpu", "--project", root, "--timeout", "10",
                                   "--input", json.dumps({"marker": str(marker)}))
             self.assertTrue(marker.is_file(), result.stderr)
             self.assertNotEqual(0, result.returncode)

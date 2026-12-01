@@ -1,6 +1,6 @@
 # 文档评价与改错示例（Doc Review）
 
-[English](README.md) · [示例总览](../README_cn.md)
+[English](README.md) · [示例总览](../README_CN.md)
 
 演示**有界循环**的文档评价与自动改错流程（绝不是死循环）：
 

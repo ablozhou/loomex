@@ -1,6 +1,6 @@
 # 文本摘要示例（Summarize）
 
-[English](README.md) · [示例总览](../README_cn.md)
+[English](README.md) · [示例总览](../README_CN.md)
 
 一个最简**纯提示词**单步 Agent（无需 Python 流程文件，也无需循环），通过 `[input.vars]` 和 `[output.vars]` 约束输入输出，直接执行单个 Markdown 步骤。
 

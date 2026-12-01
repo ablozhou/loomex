@@ -41,6 +41,9 @@ htmlcov/
 .env.*
 !.env.example
 
+# Local planning docs
+.docs/
+
 # IDE & OS
 .vscode/
 .idea/

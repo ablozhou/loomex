@@ -1,8 +1,8 @@
 # Loomex Developer Guide
 
-[简体中文](DEVELOPMENT_cn.md) · [Quickstart](../README.md) · [Architecture](ARCHITECTURE.md)
+[简体中文](DEVELOPMENT_CN.md) · [Quickstart](../README.md) · [Architecture](ARCHITECTURE.md)
 
-This guide covers local development, authoring agents, config-driven host integration, unit testing, and CLI usage for `loomex`.
+This guide covers local development, authoring agents, config-driven system integration, unit testing, and CLI usage for `loomex`.
 
 ---
 
@@ -133,21 +133,21 @@ Available `flow` (`FlowContext`) members:
 | --- | --- |
 | `await flow.ask(step, variables, schema=None, *, candidates=None)` | Render a bound Markdown step and call the model adapter. |
 | `await flow.call(agent_id, inputs, schema=None)` | Invoke an authorized child agent and return its JSON output. |
-| `await flow.tool(uri, params)` | Invoke an authorized async tool registered on the host. |
-| `await flow.approve(payload)` | Await a boolean decision from the host approval handler. |
+| `await flow.tool(uri, params)` | Invoke an authorized async tool registered on the execution engine. |
+| `await flow.approve(payload)` | Await a boolean decision from the system approval handler. |
 | `flow.params` | Return a detached copy of the manifest `[params]`. |
 
 `loomex check` parses and statically validates `async def run(flow, inputs)` AST without executing module top-level code.
 
 ---
 
-## 3. Config-Driven Host Integration (FastAPI / Microservices)
+## 3. Config-Driven System Integration (FastAPI / Microservices)
 
-Avoid hardcoding grants, users, limits, or model endpoints in application code. Load host policy from a `.toml`, `.yaml`, or `.json` file using `Runtime.from_config(...)`:
+Avoid hardcoding grants, users, limits, or model endpoints in application code. Load system policy from a `.toml`, `.yaml`, or `.json` file using `Runtime.from_config(...)`:
 
 ```toml
 # system.toml
-max_host_calls = 100
+max_calls = 100
 max_call_depth = 12
 security_file = "agent_security.toml"
 active_models = ["fast"]
@@ -179,6 +179,27 @@ You can also pass custom runtime hooks to `Runtime.from_config(...)`:
 - `tools`: `dict[str, async callable]` mapping tool URIs to handlers
 - `approval`: `async def approve(payload) -> bool`
 - `trace`: `def trace(event_dict)` for structured lifecycle events
+
+### 3.1 Calling Sub-Agents, Tools, and MCP
+
+1. **Calling another agent (`flow.call`)**:
+   Declare `allowed_sub_agents = ["critic"]` in the parent manifest, and call `await flow.call("critic", {"text": "..."})` in the flow. `agent_security.toml` controls allowlist/denylist enforcement.
+2. **Calling tools (`flow.tool`)**:
+   Declare `allowed_mcp_tools = ["local/lookup"]` in the agent manifest, register the async handler on the execution engine, and invoke `await flow.tool("local/lookup", {"id": "123"})`:
+   ```python
+   async def lookup(params: dict) -> dict:
+       return {"id": params["id"], "status": "active"}
+
+   runtime = Runtime.from_config(
+       "examples/doc_review",
+       "system.toml",
+       tools={"local/lookup": lookup},
+   )
+   ```
+3. **Native MCP Servers, RAG & Embedding Providers**:
+   - Configure MCP servers in `system.toml` under `[mcp.servers.<name>]` (`transport = "stdio" | "http"`) and invoke tools in flows via `await flow.tool("mcp://<server>/<tool>", params)`.
+   - Configure `[embedding]` (`provider = "http" | "script"`, e.g. Ollama `/v1/embeddings` or a local ONNX `bge-m3` script) and `[retrieval]` (`provider = "sqlite_fts" | "sqlite_hybrid" | "llamaindex" | "script"`, with optional `data_dir`, `chunk_size`, `chunk_overlap`, and `chunker` for automatic semantic chunking & ingestion) in `system.toml` to auto-register `rag://query` and `rag://fetch` with `detail = "reference" | "summary" | "full"` progressive retrieval, or pass `retrieval=...` and `observers=[...]` directly to `Runtime.from_config(...)`.
+   - Use `loomex run --loop` to continuously read inputs (JSON, `@file`, or plain text) from `stdin`.
 
 ---
 
@@ -229,7 +250,7 @@ Inspect `rt.model.requests` to assert the exact rendered prompt, candidate descr
 Reference templates (in TOML by default) are provided in [templates/](../templates/):
 - Project config: [loomex.toml](../templates/loomex.toml)
 - Agent manifest: [agent.meta.toml](../templates/agent.meta.toml)
-- Host/system config: [system.toml](../templates/system.toml)
+- System config: [system.toml](../templates/system.toml)
 - Agent security policy (allowlist/denylist): [agent_security.toml](../templates/agent_security.toml)
 - Mock local context fixture (CLI testing only): [mock_context.toml](../templates/mock_context.toml)
 

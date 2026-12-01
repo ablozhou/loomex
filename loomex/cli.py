@@ -28,6 +28,22 @@ def resolve_system(args, project):
     return None
 
 
+def parse_loop_line(line, agent):
+    text = line.strip()
+    if text.startswith("{"):
+        return json.loads(text)
+    schema = agent.contracts.get("input") or {}
+    req = schema.get("required") or []
+    props = list((schema.get("properties") or {}).keys())
+    field = req[0] if req else (props[0] if props else "text")
+    if text.startswith("@"):
+        raw = Path(text[1:].strip()).read_text(encoding="utf-8")
+        if raw.lstrip().startswith("{"):
+            return json.loads(raw)
+        return {field: raw}
+    return {field: text}
+
+
 async def execute(args):
     target = args.agent
     project_path = args.project
@@ -49,18 +65,39 @@ async def execute(args):
         approval=confirm if args.interactive else None,
         trace=(lambda event: emit(event, sys.stderr)) if args.trace else None,
     )
-    if args.input is not None:
-        inputs = json.loads(args.input)
-    elif args.input_file is not None:
-        inputs = read(args.input_file, {})
-    elif "input_file" in project.defaults:
-        inputs = read(project.root / project.defaults["input_file"], {})
-    else:
-        inputs = {}
-    result = await runtime.run(agent_id, inputs, principal=args.principal, scope=args.scope, session=args.session)
-    if isinstance(runtime.model, ReplayModel):
-        runtime.model.assert_complete()
-    return result
+    try:
+        if args.loop:
+            if agent_id not in project.agents:
+                raise LoomexError("unknown_agent", str(agent_id))
+            agent = project.agents[agent_id]
+            while True:
+                line = await asyncio.to_thread(sys.stdin.readline)
+                if not line:
+                    break
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if stripped.lower() in {"quit", "exit"}:
+                    break
+                inputs = parse_loop_line(stripped, agent)
+                result = await runtime.run(agent_id, inputs, principal=args.principal, scope=args.scope, session=args.session)
+                emit(result, sys.stdout)
+                sys.stdout.flush()
+            return None
+        if args.input is not None:
+            inputs = json.loads(args.input)
+        elif args.input_file is not None:
+            inputs = read(args.input_file, {})
+        elif "input_file" in project.defaults:
+            inputs = read(project.root / project.defaults["input_file"], {})
+        else:
+            inputs = {}
+        result = await runtime.run(agent_id, inputs, principal=args.principal, scope=args.scope, session=args.session)
+        if isinstance(runtime.model, ReplayModel):
+            runtime.model.assert_complete()
+        return result
+    finally:
+        await runtime.aclose()
 
 
 def main(argv=None):
@@ -87,6 +124,7 @@ def main(argv=None):
     run.add_argument("--session")
     run.add_argument("--replay")
     run.add_argument("-t", "--trace", action="store_true")
+    run.add_argument("--loop", action="store_true", help="Continuously read inputs from stdin")
     run.add_argument("--interactive", action="store_true")
     run.add_argument("--timeout", type=int, metavar="SECONDS")
     run.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
@@ -122,7 +160,9 @@ def main(argv=None):
                 return subprocess.run(command, timeout=args.timeout).returncode
             except subprocess.TimeoutExpired as exc:
                 raise LoomexError("timeout", "Flow worker exceeded wall-clock deadline") from exc
-        emit(asyncio.run(execute(args)), sys.stdout)
+        out = asyncio.run(execute(args))
+        if not args.loop:
+            emit(out, sys.stdout)
         return 0
     except LoomexError as exc:
         emit({"error": exc.code, "message": str(exc)}, sys.stderr)

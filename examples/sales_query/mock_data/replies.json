@@ -1,0 +1,10 @@
+[
+  {
+    "agent": "sales-query",
+    "step": "answer",
+    "result": {
+      "answer": "ACME Corp October 2026 revenue was 12,800,000 CNY (Enterprise: 8.2M, Cloud: 4.6M).",
+      "source_id": "sales-2026-10"
+    }
+  }
+]

@@ -1,0 +1,15 @@
+[agent]
+id = "brief"
+description = "Summarize text using the shared text flow."
+
+[bindings]
+flow = "flows/text_flow.py"
+
+[bindings.steps]
+process = "agents/text.agent.md#brief"
+
+[params]
+mode = "brief"
+
+[input.vars]
+text = { type = "string", minLength = 1, required = true, description = "Input text." }

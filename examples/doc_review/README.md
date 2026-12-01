@@ -1,6 +1,6 @@
 # Document Review Example
 
-[简体中文](README_cn.md) · [All Examples](../README.md)
+[简体中文](README_CN.md) · [All Examples](../README.md)
 
 Demonstrates a **bounded** evaluate-and-correct loop (never an infinite loop):
 

@@ -1,8 +1,8 @@
 # Loomex 开发文档
 
-[English](DEVELOPMENT.md) · [快速开始](../README_cn.md) · [架构设计](ARCHITECTURE_cn.md)
+[English](DEVELOPMENT.md) · [快速开始](../README_CN.md) · [架构设计](ARCHITECTURE_CN.md)
 
-本文档面向 `loomex` 开发者，介绍本地开发、Agent 编写、配置文件驱动的宿主集成、单元测试及 CLI 使用方式。
+本文档面向 `loomex` 开发者，介绍本地开发、Agent 编写、配置文件驱动的系统集成、单元测试及 CLI 使用方式。
 
 ---
 
@@ -134,21 +134,21 @@ async def run(flow, inputs):
 | --- | --- |
 | `await flow.ask(step, variables, schema=None, *, candidates=None)` | 渲染绑定的 Markdown 步骤并调用模型适配器。 |
 | `await flow.call(agent_id, inputs, schema=None)` | 调用已授权的子 Agent 并返回其 JSON 结果。 |
-| `await flow.tool(uri, params)` | 调用宿主注册且已获授权的异步工具。 |
-| `await flow.approve(payload)` | 等待宿主审批回调返回布尔决定。 |
+| `await flow.tool(uri, params)` | 调用执行引擎注册且已获授权的异步工具。 |
+| `await flow.approve(payload)` | 等待系统审批回调返回布尔决定。 |
 | `flow.params` | 返回清单 `[params]` 的独立副本。 |
 
 `loomex check` 会静态解析并校验 `async def run(flow, inputs)` 的 AST，不会执行模块顶层代码。
 
 ---
 
-## 3. 配置文件驱动的宿主集成（FastAPI / 微服务）
+## 3. 配置文件驱动的系统集成（FastAPI / 微服务）
 
-上层应用应通过配置文件注入权限、上下文、限额和模型配置，避免在业务代码中硬编码。使用 `Runtime.from_config(...)` 可直接加载 `.toml`、`.yaml` 或 `.json` 宿主配置：
+上层应用应通过配置文件注入权限、上下文、限额和模型配置，避免在业务代码中硬编码。使用 `Runtime.from_config(...)` 可直接加载 `.toml`、`.yaml` 或 `.json` 系统配置：
 
 ```toml
 # system.toml
-max_host_calls = 100
+max_calls = 100
 max_call_depth = 12
 security_file = "agent_security.toml"
 active_models = ["fast"]
@@ -180,6 +180,27 @@ async def run_agent(agent_id: str, payload: dict, user_id: str = "alice"):
 - `tools`：`dict[str, async callable]`，按 URI 注册异步工具处理函数
 - `approval`：`async def approve(payload) -> bool` 人工审批回调
 - `trace`：`def trace(event_dict)` 结构化运行事件回调
+
+### 3.1 调用子 Agent、工具与 MCP
+
+1. **调用其他 Agent（`flow.call`）**：
+   在父 Agent 清单中声明 `allowed_sub_agents = ["critic"]`，流程内直接调用 `await flow.call("critic", {"text": "..."})`，受 `agent_security.toml` 黑白名单与调用深度约束。
+2. **调用工具（`flow.tool`）**：
+   在 Agent 清单中声明 `allowed_mcp_tools = ["local/lookup"]`，并在执行引擎注册异步处理函数，流程内调用 `await flow.tool("local/lookup", {"id": "123"})`：
+   ```python
+   async def lookup(params: dict) -> dict:
+       return {"id": params["id"], "status": "active"}
+
+   runtime = Runtime.from_config(
+       "examples/doc_review",
+       "system.toml",
+       tools={"local/lookup": lookup},
+   )
+   ```
+3. **原生 MCP 服务、RAG 与嵌入模型配置**：
+   - 在 `system.toml` 中通过 `[mcp.servers.<name>]`（`transport = "stdio" | "http"`）配置 MCP 服务后，流程内可直接调用 `await flow.tool("mcp://<server>/<tool>", params)`。
+   - 在 `system.toml` 中配置 `[embedding]`（`provider = "http" | "script"`，可接 Ollama `/v1/embeddings` 或本地 ONNX `bge-m3` 脚本）与 `[retrieval]`（`provider = "sqlite_fts" | "sqlite_hybrid" | "llamaindex" | "script"`，可配 `data_dir`、`chunk_size`、`chunk_overlap`、`chunker` 实现启动时自动读取文档并语义切片入库），即可自动注册 `rag://query` 与 `rag://fetch`（支持 `detail = "reference" | "summary" | "full"` 渐进式检索）；也可在代码里向 `Runtime.from_config(...)` 直接传入 `retrieval=...` 与 `observers=[...]`。
+   - 使用 `loomex run --loop` 可从标准输入持续读取多条文本、`@文件路径` 或 JSON 任务循环执行。
 
 ---
 

@@ -1,0 +1,15 @@
+[agent]
+id = "polish"
+description = "Polish text using the same shared text flow."
+
+[bindings]
+flow = "flows/text_flow.py"
+
+[bindings.steps]
+process = "agents/text.agent.md#polish"
+
+[params]
+mode = "polish"
+
+[input.vars]
+text = { type = "string", minLength = 1, required = true, description = "Input text." }

@@ -1,0 +1,39 @@
+{
+  "model_mode": "mock",
+  "replay_file": "replies.json",
+  "retrieval": {
+    "provider": "sqlite_hybrid",
+    "default_namespace": "sales",
+    "data_dir": "docs",
+    "chunk_size": 300,
+    "chunk_overlap": 40
+  },
+  "users": {
+    "local": {
+      "active": "acme",
+      "grants": ["acme"],
+      "items": [
+        {
+          "slot": "company_facts",
+          "scopes": ["acme"],
+          "revision": "f-2026-10",
+          "valid_from": "2026-01-01",
+          "text": "Company: ACME Corp (acme). Reporting currency is CNY."
+        },
+        {
+          "slot": "company_facts",
+          "scopes": ["acme"],
+          "revision": "f-old",
+          "valid_until": "2025-12-31",
+          "text": "Legacy fiscal rule (expired)."
+        },
+        {
+          "slot": "personal_preferences",
+          "scopes": ["personal"],
+          "revision": "pref-1",
+          "text": "Keep financial answers concise with exact figures."
+        }
+      ]
+    }
+  }
+}

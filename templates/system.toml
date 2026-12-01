@@ -1,6 +1,6 @@
 # loomex system runtime configuration template (supports .toml / .yaml / .json)
 
-max_host_calls = 100 # Max total host primitive calls per run (ask / call / tool / approve)
+max_calls = 100 # Max total engine primitive calls per run (ask / call / tool / approve)
 max_call_depth = 12  # Max nested sub-agent call depth (root starts at 0)
 security_file = "agent_security.toml" # External agent security allowlist/denylist file
 model_mode = "live"                   # "live" (real LLM via [models.*]) or "mock" (replay via replay_file)
@@ -16,3 +16,29 @@ api_key_env = "LOOMEX_API_KEY"                      # Env var holding the API ke
 url = "https://api.example.com/v1/chat/completions"
 model = "gpt-4o"
 api_key_env = "LOOMEX_API_KEY"
+
+# Optional MCP server definitions (invoked in flows via flow.tool("mcp://<server>/<tool>", params))
+# [mcp.servers.filesystem]
+# transport = "stdio"
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
+
+# Optional embedding model configuration (for vector / hybrid RAG retrieval)
+# [embedding]
+# provider = "http"                            # "http" (/v1/embeddings) or "script" (e.g. local ONNX bge-m3)
+# model = "bge-m3"                             # Model ID stored with vectors to prevent cross-model mixing
+# url = "http://localhost:11434/v1/embeddings" # Endpoint URL (or LOOMEX_EMBED_URL)
+# api_key_env = "LOOMEX_EMBED_API_KEY"         # Optional env var for bearer token
+# script = "scripts/onnx_embed.py:embed"       # Used when provider = "script"
+
+# Optional RAG retrieval backend configuration (auto-registers rag://query and rag://fetch tools)
+# [retrieval]
+# provider = "sqlite_fts"                      # "sqlite_fts" | "sqlite_hybrid" | "llamaindex" | "script"
+# db_path = "data/knowledge.db"                # SQLite file path (defaults to ":memory:")
+# default_namespace = "default"                # Default namespace when ingesting data_dir
+# data_dir = "mock_data/docs"                  # Optional document directory (.md/.txt/.json) to chunk & index on startup
+# chunk_size = 400                             # Max characters per semantic chunk
+# chunk_overlap = 60                           # Trailing overlap characters between adjacent chunks
+# chunker = "scripts/chunker.py:chunk"         # Optional custom chunker entrypoint (defaults to semantic_chunk)
+# script = "scripts/rag_adapter.py:create"     # Factory script when provider = "llamaindex" or "script"
+

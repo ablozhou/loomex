@@ -3,19 +3,21 @@
 </p>
 
 <p align="center">
-  <strong>Minimalist Multi-Agent Orchestration Framework</strong>
+  <strong>Full-Featured Minimalist Multi-Agent Framework</strong>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+">
-  <a href="README_cn.md"><img src="https://img.shields.io/badge/Language-简体中文-blue.svg" alt="Chinese Readme"></a>
+  <a href="README_CN.md"><img src="https://img.shields.io/badge/Language-简体中文-blue.svg" alt="Chinese Readme"></a>
   <a href="docs/PRD.md"><img src="https://img.shields.io/badge/PRD-Document-brightgreen.svg" alt="PRD"></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Architecture-Specification-orange.svg" alt="Architecture"></a>
   <a href="docs/DEVELOPMENT.md"><img src="https://img.shields.io/badge/Developer-Guide-purple.svg" alt="Developer Guide"></a>
 </p>
 
-loomex is a minimalist multi-agent orchestration framework. Unlike heavy frameworks such as ADK, LangGraph, CrewAI, MAF, and Temporal, it uses simple native code to orchestrate complex flows—cleanly separating **prompts** in `.agent.md`, polyglot **control flow** in Python, TypeScript, JavaScript, or Lua, and **ops config** in TOML, YAML, or JSON `meta` manifests. A single-step specialist needs only a meta file and a Markdown file, and the runtime can integrate with the distributed framework **octpex** and the security isolation framework **AbloEx**.
+loomex is a minimalist multi-agent orchestration framework. Unlike heavy frameworks such as ADK, LangGraph, CrewAI, MAF, and Temporal, it uses simple native code to orchestrate complex flows with a clean separation of roles: **engineers** write control flow in Python, TypeScript, JavaScript, or Lua; **ops** configure resources and permissions in TOML, YAML, or JSON (`meta`); and **prompt ops** maintain skill prompts in `.agent.md`.
+
+A single-step specialist needs only a meta file and a Markdown file, and the runtime can integrate with the distributed framework **octpex** and the security isolation framework **AbloEx**.
 
 ## 1. Run the example
 
@@ -65,8 +67,8 @@ async def run(flow, inputs):
 | `flow.ask(step, variables, schema=None)` | Render a bound Markdown step and return the model's JSON value. |
 | `flow.ask(step, variables, candidates=[...])` | Return exactly `{"agent":"id"}` or `{"question":"..."}`. |
 | `flow.call(agent_id, inputs, schema=None)` | Run the child and return its JSON result to the caller. |
-| `flow.tool(uri, params)` | Invoke an authorized async handler registered by the host. |
-| `flow.approve(payload)` | Await a boolean decision from a host handler or the interactive CLI. |
+| `flow.tool(uri, params)` | Invoke an authorized async handler registered by the execution engine. |
+| `flow.approve(payload)` | Await a boolean decision from the system approval handler or the interactive CLI. |
 
 ## 3. Bind an agent
 
@@ -102,7 +104,9 @@ async def handle_request(project, system_config_path, user_id, inputs):
     return await runtime.run("doc-review", inputs, principal=user_id)
 ```
 
-The host reads the principal from its authenticated session. New runs rebuild context, even with the same session ID. Pass fresh task input to `run` and provide historical messages, summaries and retrieved material through the context provider so scope tags can be checked. CLI `--principal` and `--system` are trusted local operator inputs. [Mock system configuration](examples/doc_review/mock_data/system.json)
+The system reads the principal from its authenticated session. New runs rebuild context, even with the same session ID. Pass fresh task input to `run` and provide historical messages, summaries and retrieved material through the context provider so scope tags can be checked. CLI `--principal` and `--system` are trusted local operator inputs. [Mock system configuration](examples/doc_review/mock_data/system.json)
+
+For RAG, configure `[embedding]` (`http` `/v1/embeddings` or `script` such as local ONNX) and `[retrieval]` (`sqlite_fts`, `sqlite_hybrid` with `data_dir` automatic semantic chunking, or external `llamaindex` / `script` adapters) in your system config to auto-register `rag://query` and `rag://fetch` progressive retrieval tools. [Sales query RAG example](examples/sales_query/README.md)
 
 ## 5. Test and operate
 
@@ -110,6 +114,6 @@ The host reads the principal from its authenticated session. New runs rebuild co
 python -m unittest discover -s tests -v
 ```
 
-Use `loomex.testing.mock_flow` for an in-process replay and inspect `runtime.model.requests` for the rendered prompt, candidates and actual context. Configure `max_host_calls` and `max_call_depth` in the host file. Set CLI `--timeout 30` to terminate a worker after 30 seconds, including pure Python computation. Use `--interactive` for terminal approvals. Errors have a stable code and CLI failures return a nonzero exit status.
+Use `loomex.testing.mock_flow` for an in-process replay and inspect `runtime.model.requests` for the rendered prompt, candidates and actual context. Configure `max_calls` and `max_call_depth` in the system config file. Set CLI `--timeout 30` to terminate a worker after 30 seconds, including pure Python computation. Use `--interactive` for terminal approvals. Errors have a stable code and CLI failures return a nonzero exit status.
 
 Version 0.1 executes trusted local Python flows. The worker deadline is a process lifetime limit. Durable resume, untrusted-code isolation, native MCP transport, TypeScript/Lua runners and distributed backends including octpex are roadmap items.

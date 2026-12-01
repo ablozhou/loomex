@@ -1,0 +1,20 @@
+[agent]
+id = "sales-query"
+version = "1.0.0"
+description = "Retrieve company sales reports via RAG and answer using scoped facts and user preferences."
+
+[bindings]
+flow = "flows/sales_query.py"
+
+[bindings.steps]
+answer = "agents/sales_query.agent.md#answer"
+
+[context]
+required = ["company_facts"]
+optional = ["personal_preferences"]
+
+[security]
+allowed_mcp_tools = ["rag://query", "rag://fetch"]
+
+[input.vars]
+question = { type = "string", minLength = 1, required = true, description = "Sales query question." }
