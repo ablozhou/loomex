@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from glob import escape
 from pathlib import Path
 
@@ -13,7 +13,7 @@ import yaml
 from jsonschema import Draft202012Validator, SchemaError
 
 from .errors import LoomexError
-from .schemas import META_SCHEMA, PROJECT_SCHEMA, validate_config
+from .schemas import META_SCHEMA, PROJECT_SCHEMA, SKILL_LOOMEX_SCHEMA, validate_config
 
 
 def invalid(message):
@@ -75,7 +75,12 @@ def read_steps(path):
     blocks = {}
     current = header
     fence = None
-    for line in path.read_text(encoding="utf-8").splitlines():
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if lines and lines[0].strip() == "---":
+        closing = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+        if closing is not None:
+            lines = lines[closing + 1:]
+    for line in lines:
         marker = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line)
         if marker:
             token, tail = marker.groups()
@@ -96,6 +101,69 @@ def read_steps(path):
     return {key: (preamble + "\n" + "\n".join(lines)).strip() for key, lines in blocks.items()}
 
 
+def read_skill(path, allow_root=False):
+    """Read one Agent Skills `SKILL.md` and return frontmatter plus body."""
+    text = path.read_text(encoding="utf-8")
+    if not text.startswith("---"):
+        invalid(f"{path}: missing YAML frontmatter")
+    lines = text.splitlines()
+    closing = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    if closing is None:
+        invalid(f"{path}: unterminated YAML frontmatter")
+    try:
+        frontmatter = yaml.load("\n".join(lines[1:closing]), Loader=UniqueLoader)
+    except yaml.YAMLError as exc:
+        invalid(f"{path}: invalid YAML frontmatter: {exc}")
+    if not isinstance(frontmatter, dict):
+        invalid(f"{path}: expected YAML frontmatter mapping")
+    body = "\n".join(lines[closing + 1:]).strip()
+    name = frontmatter.get("name")
+    description = frontmatter.get("description")
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
+        invalid(f"{path}: invalid Agent Skills name")
+    if not allow_root and name != path.parent.name:
+        invalid(f"{path}: skill name {name!r} must match directory {path.parent.name!r}")
+    if not isinstance(description, str) or not description.strip() or len(description) > 1024:
+        invalid(f"{path}: invalid Agent Skills description")
+    if "compatibility" in frontmatter:
+        compatibility = frontmatter["compatibility"]
+        if not isinstance(compatibility, str) or not compatibility.strip() or len(compatibility) > 500:
+            invalid(f"{path}: invalid Agent Skills compatibility")
+    if "allowed-tools" in frontmatter:
+        allowed_tools = frontmatter["allowed-tools"]
+        if not isinstance(allowed_tools, str):
+            invalid(f"{path}: allowed-tools must be a space-separated string")
+    else:
+        allowed_tools = ""
+    metadata = frontmatter.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        invalid(f"{path}: Agent Skills metadata must be a mapping")
+    return frontmatter, body, allowed_tools.split()
+
+
+def read_skill_step(path, heading, allow_root=False):
+    """Resolve a heading or the default instructions body from a standard Skill."""
+    _, body, _ = read_skill(path, allow_root=allow_root)
+    if heading == "instructions":
+        return body
+    sections = {}
+    current = None
+    lines = []
+    for line in body.splitlines():
+        if line.startswith("## "):
+            if current is not None:
+                sections[current] = "\n".join(lines).strip()
+            current = line[3:].strip()
+            lines = []
+        elif current is not None:
+            lines.append(line)
+    if current is not None:
+        sections[current] = "\n".join(lines).strip()
+    if heading not in sections:
+        invalid(f"{path}: missing Skill section {heading!r}")
+    return sections[heading]
+
+
 @dataclass(frozen=True)
 class Agent:
     id: str
@@ -113,6 +181,12 @@ class Agent:
     contracts: dict
     revision: str
     flow_vars: dict
+    source: str = "loomex"
+    skill_dir: Path | None = None
+    allowed_tools: tuple = ()
+    resources: dict = field(default_factory=dict)
+    role: str = ""
+    capability_tags: tuple = ()
 
 
 SYSTEM_VARS = {
@@ -202,9 +276,32 @@ class Project:
                     invalid(f"Missing {kind} root: {roots}")
                 self.roots[kind] = roots
             manifests = self.files("meta", "*.meta.*", {".toml", ".yaml", ".json"})
+            skill_files = self.files("agents", "SKILL.md", {".md"})
+            skill_ids = set()
+            for current in skill_files:
+                allow_root = current.parent in self.roots["agents"]
+                frontmatter = read_skill(current, allow_root=allow_root)[0]
+                skill_id = frontmatter["name"]
+                matching = [p for p in manifests
+                            if p.name.rsplit(".meta.", 1)[0] == skill_id]
+                if len(matching) > 1:
+                    invalid(f"Ambiguous Agent Skills override: {skill_id}")
+                overlay = None
+                if matching:
+                    overlay = validate_config(read_config(matching[0]), META_SCHEMA)
+                    overlay_id = overlay["agent"]["id"]
+                    if overlay_id != skill_id:
+                        invalid(f"{matching[0]}: override ID {overlay_id!r} does not match skill {skill_id!r}")
+                agent = self.load_skill(current, overlay)
+                if agent.id in self.agents:
+                    invalid(f"Duplicate manifest identity: {current}")
+                self.agents[agent.id] = agent
+                skill_ids.add(skill_id)
             stems = set()
             for current in manifests:
                 stem = current.name.rsplit(".meta.", 1)[0]
+                if stem in skill_ids:
+                    continue
                 agent = self.load_agent(current, stem)
                 key = (current.parent, stem)
                 if agent.id in self.agents or key in stems:
@@ -220,6 +317,190 @@ class Project:
                     invalid(f"{agent.id}: unknown child agents {sorted(missing)}")
         except (ValueError, TypeError, OSError, SyntaxError, yaml.YAMLError, SchemaError, LoomexError) as exc:
             raise LoomexError("invalid_project", f"{current}: {exc}") from exc
+
+    def load_skill(self, path, overlay=None):
+        """Adapt a standard Agent Skills directory to the Loomex Agent model."""
+        allow_root = path.parent in self.roots["agents"]
+        frontmatter, body, allowed_tools = read_skill(path, allow_root=allow_root)
+        skill_dir = path.parent
+        sidecar = skill_dir / "loomex.toml"
+        data = {}
+        if sidecar.is_file():
+            data = validate_config(read_config(sidecar), SKILL_LOOMEX_SCHEMA)
+
+        if overlay is not None:
+            ident = overlay.get("agent", {})
+            for key in ("description", "version"):
+                if key in ident:
+                    metadata = frontmatter.setdefault("metadata", {})
+                    if key == "description":
+                        frontmatter["description"] = ident[key]
+                    else:
+                        metadata["version"] = ident[key]
+            for section in ("bindings", "security", "context", "params", "schemas"):
+                if section in overlay:
+                    if section not in data:
+                        data[section] = {}
+                    if isinstance(data[section], dict) and isinstance(overlay[section], dict):
+                        data[section].update(overlay[section])
+            for section in ("input", "output"):
+                if section in overlay:
+                    if section not in data:
+                        data[section] = {}
+                    if isinstance(data[section], dict) and isinstance(overlay[section], dict):
+                        base = data[section]
+                        incoming = overlay[section]
+                        base_vars = dict(base.get("vars", {}))
+                        base_vars.update(incoming.get("vars", {}))
+                        base.update(incoming)
+                        if base_vars:
+                            base["vars"] = base_vars
+
+        agent_id = frontmatter["name"]
+        description = frontmatter["description"]
+        metadata = frontmatter.get("metadata") or {}
+        version = metadata.get("version", "0")
+        if not isinstance(version, str):
+            invalid(f"{path}: metadata.version must be a string")
+        role = metadata.get("role", "")
+        capability_tags = tuple(
+            tag.strip()
+            for tag in str(metadata.get("capability_tags", "")).split(",")
+            if tag.strip()
+        )
+        if overlay is not None:
+            ident = overlay.get("agent", {})
+            role = ident.get("role", role)
+            capability_tags = tuple(ident.get("capability_tags", capability_tags))
+
+        bindings = data.get("bindings", {})
+        flow_ref = bindings.get("flow")
+        flow = None
+        if flow_ref is not None:
+            if not isinstance(flow_ref, str) or not flow_ref:
+                invalid(f"{path}: invalid bindings.flow")
+            candidates = [
+                (skill_dir / flow_ref).resolve(),
+                (self.base / flow_ref).resolve(),
+                (self.root / flow_ref).resolve(),
+            ]
+            flow = next((candidate for candidate in candidates if candidate.is_file()), None)
+            if flow is None:
+                invalid(f"{path}: missing Loomex flow {flow_ref}")
+            if not flow.is_file() or flow.suffix != ".py":
+                invalid(f"{path}: missing or unsupported Loomex flow {flow}")
+
+        steps = {"instructions": body}
+        step_bindings = bindings.get("steps")
+        if step_bindings is not None:
+            if not isinstance(step_bindings, dict):
+                invalid(f"{path}: bindings.steps must be a mapping")
+            steps = {}
+            cache = {}
+            for alias, ref in step_bindings.items():
+                if not isinstance(alias, str) or not alias:
+                    invalid(f"{path}: invalid step name")
+                if not isinstance(ref, str) or "#" not in ref:
+                    invalid(f"{path}: expected file#heading in {ref!r}")
+                file, heading = ref.rsplit("#", 1)
+                if not file.endswith(".md"):
+                    invalid(f"{path}: expected Markdown reference in {ref}")
+                prompt = (skill_dir / file).resolve()
+                if not prompt.is_file():
+                    prompt = self.artifact("agents", file, agent_id, {".md"})
+                if prompt not in cache:
+                    if prompt.name == "SKILL.md":
+                        cache[prompt] = None
+                    else:
+                        cache[prompt] = read_steps(prompt)
+                if prompt.name == "SKILL.md":
+                    steps[alias] = read_skill_step(
+                        prompt,
+                        heading,
+                        allow_root=prompt.parent in self.roots["agents"],
+                    )
+                else:
+                    if heading not in cache[prompt]:
+                        invalid(f"{path}: missing heading {heading!r} in {prompt}")
+                    steps[alias] = cache[prompt][heading]
+        entry = bindings.get("entry_step")
+        if entry is None and len(steps) == 1:
+            entry = next(iter(steps))
+        if entry is None:
+            entry = "instructions" if "instructions" in steps else None
+        if entry not in steps:
+            invalid(f"{path}: unknown entry_step {entry!r}")
+
+        for token in TOKEN.findall(body):
+            if token.isupper() and token not in SYSTEM:
+                invalid(f"{path}: unknown system variable ${token}")
+
+        security = data.get("security", {})
+        children = names(security.get("allowed_sub_agents", []))
+        sidecar_tools = names(security.get("allowed_mcp_tools", []))
+        if overlay is not None and "allowed_mcp_tools" in overlay.get("security", {}):
+            tools = tuple(sorted(sidecar_tools))
+        else:
+            tools = tuple(sorted(set(sidecar_tools).union(allowed_tools)))
+
+        context = data.get("context", {})
+        required, optional = (names(context.get(k, [])) for k in ("required", "optional"))
+        if set(required) & set(optional):
+            invalid(f"{path}: repeated context slot")
+
+        params = data.get("params", {})
+        contracts = dict(data.get("schemas", {}))
+        for kind in ("input", "output"):
+            if kind in data:
+                if kind in contracts:
+                    invalid(f"{path}: specify either {kind} or schemas.{kind}")
+                section = data[kind]
+                req = list(section.get("required", []))
+                props = {}
+                for key, spec in section.get("vars", {}).items():
+                    prop = dict(spec)
+                    if prop.pop("required", False) is True and key not in req:
+                        req.append(key)
+                    props[key] = prop
+                contracts[kind] = {"type": "object", "properties": props, **({"required": req} if req else {})}
+        for schema in contracts.values():
+            Draft202012Validator.check_schema(schema)
+
+        source = flow.read_text(encoding="utf-8") if flow else ""
+        if flow:
+            code, flow_vars, flow_warnings = lint_flow(flow, source, steps, children, tools)
+            self.warnings.extend(flow_warnings)
+        else:
+            code, flow_vars = None, {}
+
+        resources = {}
+        for directory in ("scripts", "references", "assets"):
+            root = skill_dir / directory
+            if root.is_dir():
+                resources[directory] = sorted(
+                    str(p.relative_to(skill_dir)).replace("\\", "/")
+                    for p in root.rglob("*") if p.is_file()
+                )
+
+        revision_payload = {
+            "frontmatter": frontmatter,
+            "body": body,
+            "sidecar": data,
+            "flow": source,
+        }
+        revision = hashlib.sha256(
+            json.dumps(revision_payload, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        return Agent(
+            agent_id, description, version, steps, entry, flow, code, params,
+            children, tools, required, optional, contracts, revision, flow_vars,
+            source="agent-skills",
+            skill_dir=skill_dir,
+            allowed_tools=tuple(allowed_tools),
+            resources=resources,
+            role=role,
+            capability_tags=capability_tags,
+        )
 
     def permitted(self, kind, path):
         if not any(path.is_relative_to(r) for r in self.roots[kind]):
@@ -241,9 +522,12 @@ class Project:
             if not path.is_file() or path.suffix not in suffixes:
                 invalid(f"Missing or unsupported {kind} artifact {path}")
             return path
-        ending = ".agent.md" if kind == "agents" else None
+        endings = ((".skill.md", ".agent.md") if kind == "agents" else (None,))
         candidates = [p for p in self.files(kind, escape(stem) + ".*", suffixes)
-                      if p.name == stem + (ending or p.suffix)]
+                      if p.name == stem + (endings[0] or p.suffix)]
+        if kind == "agents" and not candidates:
+            candidates = [p for p in self.files(kind, escape(stem) + ".*", suffixes)
+                          if p.name == stem + ".agent.md"]
         if len(candidates) > 1:
             invalid(f"Ambiguous {kind} candidates: {', '.join(map(str, candidates))}")
         return next(iter(candidates), None)
@@ -253,6 +537,8 @@ class Project:
         ident = data["agent"]
         agent_id = ident["id"]
         desc, version = ident.get("description", ""), ident.get("version", "0")
+        role = ident.get("role", "")
+        capability_tags = tuple(ident.get("capability_tags", []))
         binds = data.get("bindings", {})
         flow = self.artifact("flows", binds.get("flow"), stem, {".py", ".ts", ".js", ".lua"})
         if flow and flow.suffix != ".py":
@@ -335,7 +621,8 @@ class Project:
             self.warnings.append(f"{agent_id}: step {entry!r} uses variables {sorted(used)} without [input.vars]")
         revision = hashlib.sha256(json.dumps([data, steps, source], sort_keys=True).encode()).hexdigest()
         return Agent(agent_id, desc, version, steps, entry, flow, code, params, children, tools,
-                     required, optional, contracts, revision, flow_vars)
+                     required, optional, contracts, revision, flow_vars,
+                     role=role, capability_tags=capability_tags)
 
 
 def describe_vars(project, agent_id=None):

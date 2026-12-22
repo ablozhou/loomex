@@ -16,7 +16,7 @@ flowchart TD
     META["Agent manifest"] --> LOAD["Resolve and check"]
     MD["Prompt steps"] --> LOAD
     CODE["Flow source"] --> LOAD
-    LOAD --> HOST["Loomex Execution Engine (Runtime)"]
+    LOAD --> HOST["Loomex Execution Engine (Loom)"]
     MEM["Memory & Knowledge (Facts / Prefs)"] --> CTX["Context and grants"]
     CTX --> HOST
     HOST --> MODEL["Model adapter"]
@@ -62,8 +62,8 @@ version = "1.0.0"
 flow = "flows/report.py"
 
 [bindings.steps]
-draft = "agents/report.agent.md#draft"
-polish = "shared/agents/style.agent.md#edit"
+draft = "agents/report.skill.md#draft"
+polish = "shared/agents/style.skill.md#edit"
 
 [context]
 required = ["work_context"]
@@ -98,7 +98,7 @@ To keep Loomex lightweight without embedding a database or vector store, context
 
 ---
 
-## 3. Polyglot Engine-Agent ABI & Runtime Mechanics
+## 3. Polyglot Engine-Agent ABI & Loom Mechanics
 
 To support Python, TypeScript/JS, and Lua interchangeably without duplicating orchestration logic, Loomex defines a minimal **Engine-Agent Application Binary Interface (ABI)** between the main execution engine and user agents.
 
@@ -167,6 +167,26 @@ The local CLI reads security policy and user context from a trusted system confi
 
 ## 5. Tiered Sandbox Isolation & Zero-Trust Governance
 
+### 5.1 Agent Security and Permissions
+
+Effective permissions combine candidate declarations with deployment policy:
+
+```text
+meta candidate declarations
+    ∩ system allowlists (when present)
+    - global and Agent-specific deny rules
+    = effective runtime permissions
+```
+
+`[security]` in `meta/*.meta.*` lists sub-agents and tools that the Agent declares as
+candidates; it does not grant authorization. System `[security]` or `security_file`
+defines deployment policy: `default_policy = "allow"` trusts declarations and applies
+deny rules, while `default_policy = "deny"` requires explicit allowlist entries.
+
+Prompts, Skills, and model output cannot modify security policy or expand capabilities
+beyond manifest declarations. Final tool, sub-Agent, context, scope, and budget
+authorization remains bounded by local security and deployment policy.
+
 Artifact roots govern discovery. Enforce write access through deployment identities, filesystem permissions or mounts, including any shell or repository tools available to an editor. Keep AI-writable prompt drafts and evolution candidates outside published roots and make the selected release read-only to the runner. Skill and prompt evolution follows a CI/CD-style gate (`Capture -> Reflect -> Abstract -> Evaluate -> Approve -> Publish`): evaluate a candidate against the consuming agent's fixtures (`mock_flow`) before an authorized publisher promotes its revision. Agents cannot self-modify `agent_security` policies or live manifests. The effective tool and sub-agent permissions are governed by `agent_security` (`default_policy` + `allow`/`deny`) intersected with manifest declarations.
 
 The current runner executes trusted native Python with the system process's permissions. The optional deadline bounds the worker lifetime. The following isolation profiles are roadmap designs:
@@ -175,7 +195,7 @@ The current runner executes trusted native Python with the system process's perm
 | :--- | :--- | :--- | :--- |
 | **Tier 0 (In-Process)** | Lua, QuickJS | Memory-isolated VM; stripped OS/IO/FFI libraries. | Zero direct OS/network access; all I/O exclusively via Engine ABI. |
 | **Tier 1 (OS / Wasm)** | Python, TypeScript | Stripped environment variables (`AWS_*`, `SSH_*`, API keys removed); OS process jail (`seccomp` / `sandbox-exec`) or Wasmtime. | Filesystem restricted to `allowed_read_paths` / `allowed_write_paths`; Default-Deny egress unless `allow_network = true`. |
-| **Tier 2 (Hard Isolation)** | Untrusted 3rd-party Python/TS bundles | Read-only ephemeral Docker container (`--network none`) or MicroVM (Kata/Firecracker / **AbloEx**). | Air-gapped container; Engine ABI & MCP requests tunneled via scoped single-use proxy tokens. |
+| **Tier 2 (Hard Isolation)** | Untrusted 3rd-party Python/TS bundles | Read-only ephemeral Docker container (`--network none`) or MicroVM (Kata/Firecracker / **Airlok**). | Air-gapped container; Engine ABI & MCP requests tunneled via scoped single-use proxy tokens. |
 
 ---
 
@@ -239,8 +259,8 @@ class AgentDiscoverySPI(Protocol):
   * `.meta.toml` compiles directly into octpex's `ArmManifest` (registering `capability_tags`, `model_tier`, and escalation bounds).
   * `call("sub_agent", ...)` translates into an octpex `NervousEnvelope` over the Lateral/Vertical NATS Bus, automatically offloading large payloads to `sub://` Shared Data Substrate references.
   * `tool("mcp://...")` routes through octpex's **Dynamic MCP Box**, enabling Loomex workflows to benefit from self-evolving tools synthesized by `Octo-Brain`.
-* **AbloEx Integration:**
-  * Setting `sandbox_tier = "tier2"` routes script execution and high-risk MCP tool calls through **AbloEx** for hop-by-hop token attenuation, AST safety scanning, and MicroVM containment.
+* **Airlok Integration:**
+  * Setting `sandbox_tier = "tier2"` routes script execution and high-risk MCP tool calls through **Airlok** for hop-by-hop token attenuation, AST safety scanning, and MicroVM containment.
 * **RAG & Knowledge Engines (Built-in SQLite Hybrid + LlamaIndex, RAGFlow, Graphiti):**
   * **Intermediate RAG Abstraction Layer:** `EmbeddingProviderSPI` (`http` `/v1/embeddings` or `script` such as local ONNX `bge-small-zh-v1.5` / `bge-m3`), `semantic_chunk` / `ingest_directory` (automatic Markdown/text/JSON chunking & indexing from `data_dir`), and `RetrievalProviderSPI` decouple flow code from retrieval backends. Switching between built-in zero-dependency `SQLiteRetrievalProvider` (`sqlite_fts` / `sqlite_hybrid` with FTS5 + float32 cosine vector + RRF) and external RAG engines (**LlamaIndex** via `llamaindex`, **RAGFlow**, **LangChain**, **Haystack** via `script`) requires only `system.toml` / `system.json` configuration, exposing unified `rag://query` and `rag://fetch` tools with `detail` (`reference` / `summary` / `full`) progressive retrieval.
   * `KnowledgeProviderSPI` and `RunObserverSPI` decouple Loomex from storage backends so temporal knowledge graphs (**Graphiti**), SQLite/KV stores, or an independent multimodal Knowledge Engine can manage facts, preferences, and post-run experience extraction without bloating Loomex.
@@ -260,8 +280,31 @@ class AgentDiscoverySPI(Protocol):
 | `loomex/models.py`, `loomex/testing.py` | Chat-completions adapter, multi-model fallback, ordered replay and request capture |
 | `loomex/cli.py`, `loomex/errors.py` | Check (`--details`), `vars`, run, JSON diagnostics, error codes and optional worker deadline |
 | `templates/`, `examples/`, `tests/` | Copyable config templates, runnable examples (`summarize`, `doc_review`) and regression tests |
+| `meta/*.meta.*` | Authoritative Loomex Agent binding, security declarations, context, parameters, and JSON Schemas |
+| `flows/*.py` | Deterministic Agent orchestration and `flow.ask` / `flow.call` / `flow.tool` usage |
+| `agents/*.skill.md` | Loomex-native named prompt templates with optional metadata and variables |
+| `agents/<agent-id>/SKILL.md` | Sub-Agent or named Agent Skill metadata and instructions |
+| `agents/<agent-id>/loomex.toml` | Optional standard-Skill-to-Loomex execution defaults |
+| `agents/<agent-id>/{scripts,references,assets}/` | Optional Skill resources; scripts are not executed implicitly |
+
+Skill metadata is descriptive and does not confer capability or authorization. Tool,
+sub-Agent, context, network, model, and script declarations become effective only through
+matching meta manifests and the local `agent_security` policy. Matching meta configuration
+is the runtime authority; missing fields may use Skill metadata only as defaults or
+discovery hints. Prompts and Skill files cannot elevate their own permissions.
+
+Skill evolution may change instructions and descriptive metadata, but it is not an
+execution-policy mechanism. Published meta manifests, system security, and deployment
+authorization are deterministic control planes and require explicit operator approval
+before changes take effect.
+
+The `meta/` directory may be empty or omitted. Empty or absent meta does not affect Skill
+discovery or prompt-only loading, but matching meta is needed for runtime identity,
+bindings, context, schemas, or security declarations. When `loomex.toml` lists `meta`,
+the directory itself should exist. Meta is not an elevation mechanism and cannot bypass
+local `agent_security` or deployment authorization.
 
 ### 7.2 Phased Implementation Roadmap
 * **Phase 1 (Core Triad & Python MVP):** Includes the manifest resolver, Markdown step parsing, manifest validation, a local context provider, scoped model input assembly, `loomex check` linter, zero-boilerplate Python SDK (`ask`/`call`/`tool`/`approve`/`meta`), `mock_flow` test harness, and the `review` end-to-end example.
 * **Phase 2 (Polyglot & Sandboxing):** Add embedded Lua Tier-0 coroutine runner, TypeScript/JS JSON-RPC runner, cron scheduler, and Tier-1 OS process sandboxing.
-* **Phase 3 (Distributed Fabric & Zero-Trust Integration):** Deliver `octpex_backend`, `temporal_backend`, and `tier2_abloex` sandbox provider, plus `loomex pack` for portable bundle distribution.
+* **Phase 3 (Distributed Fabric & Zero-Trust Integration):** Deliver `octpex_backend`, `temporal_backend`, and `tier2_airlok` sandbox provider, plus `loomex pack` for portable bundle distribution.

@@ -7,6 +7,35 @@ model_mode = "live"                   # "live" (real LLM via [models.*]) or "moc
 # replay_file = "mock_data/replies.json" # Required when model_mode = "mock"
 active_models = ["fast", "strong"]    # Active model aliases in priority order (used when model_mode = "live")
 
+# Optional OpenTelemetry integration (keep disabled unless the otel extra is installed)
+# [telemetry]
+# enabled = true
+# service_name = "loomex"
+# exporter = "otlp"                     # "otlp" or "console"
+# endpoint = "http://localhost:4318/v1/traces"
+
+# Generic script plugins
+# [[plugins]]
+# name = "audit"
+# enabled = true
+# script = "scripts/audit_plugin.py:create"
+# [plugins.config]
+# audit_file = "audit.jsonl"
+
+# Optional Agent registration for Depox (disabled unless enabled)
+# [depox]
+# enabled = true
+# provider = "http"                       # "http" or "script"
+# url = "http://127.0.0.1:8080"
+# namespace = "default"
+# register_path = "/api/agents"
+# unregister_path = "/api/agents"
+# register_method = "POST"
+# unregister_method = "DELETE"
+# unregister = true
+# timeout = 5
+# token_env = "DEPOX_TOKEN"
+
 [models.fast]
 url = "https://api.example.com/v1/chat/completions" # Chat-completions endpoint URL
 model = "gpt-4o-mini"                               # Model name

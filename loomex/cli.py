@@ -7,7 +7,7 @@ import sys
 
 from .errors import LoomexError
 from .loader import Project, describe_vars, read_config
-from .runtime import Runtime
+from .runtime import Loom
 from .schemas import SECURITY_SCHEMA, SYSTEM_SCHEMA, validate_config
 from .testing import ReplayModel
 
@@ -60,7 +60,7 @@ async def execute(args):
         print("Approve? [y/N]", file=sys.stderr, flush=True)
         return (await asyncio.to_thread(sys.stdin.readline)).strip().lower() in {"y", "yes"}
 
-    runtime = Runtime.from_config(
+    loom = Loom.from_config(
         project, resolve_system(args, project), model=model,
         approval=confirm if args.interactive else None,
         trace=(lambda event: emit(event, sys.stderr)) if args.trace else None,
@@ -80,7 +80,7 @@ async def execute(args):
                 if stripped.lower() in {"quit", "exit"}:
                     break
                 inputs = parse_loop_line(stripped, agent)
-                result = await runtime.run(agent_id, inputs, principal=args.principal, scope=args.scope, session=args.session)
+                result = await loom.run(agent_id, inputs, principal=args.principal, scope=args.scope, session=args.session)
                 emit(result, sys.stdout)
                 sys.stdout.flush()
             return None
@@ -92,12 +92,12 @@ async def execute(args):
             inputs = read(project.root / project.defaults["input_file"], {})
         else:
             inputs = {}
-        result = await runtime.run(agent_id, inputs, principal=args.principal, scope=args.scope, session=args.session)
-        if isinstance(runtime.model, ReplayModel):
-            runtime.model.assert_complete()
+        result = await loom.run(agent_id, inputs, principal=args.principal, scope=args.scope, session=args.session)
+        if isinstance(loom.model, ReplayModel):
+            loom.model.assert_complete()
         return result
     finally:
-        await runtime.aclose()
+        await loom.aclose()
 
 
 def main(argv=None):

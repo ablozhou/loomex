@@ -1,15 +1,21 @@
 [agent]
 id = "polish"
 description = "Polish text using the same shared text flow."
+role = "text-transformer"
+capability_tags = ["text", "editing", "polish"]
 
 [bindings]
 flow = "flows/text_flow.py"
 
 [bindings.steps]
-process = "agents/text.agent.md#polish"
+process = "agents/text.skill.md#polish"
 
 [params]
 mode = "polish"
 
 [input.vars]
 text = { type = "string", minLength = 1, required = true, description = "Input text." }
+
+[output.vars]
+mode = { type = "string", required = true, description = "Selected text transformation mode." }
+result = { type = "string", required = true, description = "Transformed text." }

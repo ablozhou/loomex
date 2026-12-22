@@ -7,7 +7,7 @@ async def run(flow, inputs):
         "detail": "summary",
     })
     if not hits:
-        return {"answer": "No matching sales report found.", "sources": []}
+        return {"answer": "No matching sales report found.", "source_id": "", "sources": []}
     full_doc = await flow.tool("rag://fetch", {"ref": hits[0]["id"]})
     return await flow.ask("answer", {
         "question": inputs["question"],

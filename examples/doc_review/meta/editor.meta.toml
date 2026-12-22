@@ -2,9 +2,11 @@
 id = "editor"
 version = "1.0.0"
 description = "Revise document text based on critic feedback."
+role = "document-editor"
+capability_tags = ["document", "editing", "revision"]
 
 [bindings.steps]
-fix = "agents/doc_review.agent.md#fix"
+fix = "agents/editor/SKILL.md#instructions"
 
 [input.vars]
 text = { type = "string", minLength = 1, required = true, description = "Current document text." }

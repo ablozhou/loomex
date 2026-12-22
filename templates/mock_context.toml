@@ -1,5 +1,5 @@
 # loomex mock local context fixture for CLI testing (supports .toml / .yaml / .json)
-# In production services, pass a dynamic context provider to Runtime.from_config(..., context=...)
+# In production services, pass a dynamic context provider to Loom.from_config(..., context=...)
 
 [users.local]
 active = "workspace-a"   # Active workspace scope (or null)

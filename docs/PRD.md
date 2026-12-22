@@ -3,7 +3,7 @@
 [简体中文](PRD_CN.md) · [Quickstart](../README.md)
 
 **Project Name:** Loomex (织网)
-**Tagline:** Minimalist Multi-Agent Orchestration — Simple Native Code for Complex Flows, Decoupled from Prompts (`.agent.md`) & Ops Config (`.meta.toml`/`.yaml`/`.json`)  
+**Tagline:** Minimalist Multi-Agent Orchestration — Simple Native Code for Complex Flows, Decoupled from Prompt Skills (`.skill.md`) & Ops Config (`.meta.toml`/`.yaml`/`.json`)  
 **Document Version:** 1.3.0  
 **License:** Apache License 2.0  
 **Status:** Python local runtime 0.1.0 available. Polyglot execution and distributed adapters are roadmap items.
@@ -17,12 +17,12 @@
 
 Loomex uses a **Triad Separation** for every agent unit:
 1. **Ops & Contract Layer (`.meta.toml` / `.meta.yaml` / `.meta.json`):** Multi-format manifests owning agent identity, bindings, context slots, parameters, and permissions.
-2. **Prompt Layer (`.agent.md`):** Pure, human-readable Markdown defining addressable LLM reasoning steps (`## step_name`).
+2. **Prompt Layer (`.skill.md`):** Human-readable Skill Markdown with optional YAML metadata and addressable LLM reasoning steps (`## step_name`).
 3. **Orchestration Layer (`.py` today; `.ts` / `.lua` planned):** Multi-language, zero-boilerplate native functions expressing complex control flow via four minimal primitives (`ask`, `call`, `tool`, `approve`).
 
 ### 1.2 Scope Boundaries (What Loomex IS vs. IS NOT)
 * **What Loomex IS:** A developer-facing authoring specification, static cross-file linter (`loomex check`), polyglot local runtime, and pluggable frontend for distributed execution engines.
-* **What Loomex IS NOT:** Loomex is **not** a distributed cluster message bus (delegated to distributed fabrics like **octpex**), **not** an LLM inference server, and **not** a hypervisor sandbox (delegated to zero-trust runtimes like **AbloEx** for high-risk workloads).
+* **What Loomex IS NOT:** Loomex is **not** a distributed cluster message bus (delegated to distributed fabrics like **octpex**), **not** an LLM inference server, and **not** a hypervisor sandbox (delegated to zero-trust runtimes like **Airlok** for high-risk workloads).
 
 ---
 
@@ -30,8 +30,8 @@ Loomex uses a **Triad Separation** for every agent unit:
 
 | Pain Point | Limitation in Existing Approaches | Loomex Solution |
 | :--- | :--- | :--- |
-| **1. Non-Deterministic Flow** | Prompt-only specifications leave loops, retries, and sub-agent routing to LLM probability, causing infinite loops and unpredictable execution. | **Native Script Control Flow:** Loops, retry ceilings, conditional branching, and concurrency are written in native Python, TypeScript, or Lua. |
-| **2. Prompt-Code Coupling** | Code-first SDKs embed long instructions directly inside source code; domain experts cannot tune prompts without risking code regressions. | **Triad Separation:** Prompt engineers edit pure `.agent.md`; ops teams tune `.meta.toml`; developers maintain `.py`/`.ts`/`.lua` independently. |
+| **1. Non-Deterministic Flow** | Prompt-only specifications leave loops, retries, and sub-agent routing to LLM probability, causing unpredictable execution. | **Native Script Control Flow:** Loops, retry ceilings, conditional branching, and concurrency are written in native Python, TypeScript, or Lua. |
+| **2. Prompt-Code Coupling** | Code-first SDKs embed long instructions directly inside source code; domain experts cannot tune prompts without risking code regressions. | **Triad Separation:** Prompt engineers edit pure `*.skill.md`; ops teams tune `.meta.toml`; developers maintain `.py`/`.ts`/`.lua` independently. |
 | **3. Fragile YAML DSLs** | YAML-based workflow tools suffer from indentation traps, implicit type coercion, and lack of IDE autocomplete or static type checking. | **TOML Default + Native Tooling:** Type-safe TOML contracts paired with native `mypy`, `ruff`, `tsc`, and `pytest` verification. |
 | **4. Heavy test setup** | Testing decisions against a live model is slow and variable. | `mock_flow` replays model results through the real bindings and captures outgoing model requests. |
 | **5. Script privileges** | Native scripts inherit the system process's access. | The local runner accepts trusted scripts. The roadmap adds isolated workers for third-party code. |
@@ -107,7 +107,7 @@ Loomex stays intentionally minimalist at the **Authoring & Orchestration Layer**
 | LlamaIndex / RAGFlow / Graphiti | Dedicated RAG pipelines and temporal knowledge graphs. | Built-in zero-dependency SQLite FTS5 + vector hybrid RAG (`sqlite_fts` / `sqlite_hybrid` with semantic chunking & `data_dir` ingestion) for local use, plus config-driven `RetrievalProviderSPI` & `EmbeddingProviderSPI` to plug in external RAG engines (LlamaIndex, RAGFlow, Haystack) or `KnowledgeProviderSPI` for temporal knowledge graphs (Graphiti). |
 | AGNTCY / OASF | Distributed agent capability discovery. | Optional `AgentDiscoverySPI` for dynamic routing, still bounded by local `agent_security`. |
 | octpex | General-purpose distributed multi-agent fabric. | Planned distributed backend for cross-node dispatch, NATS messaging, and shared payloads. |
-| AbloEx | Zero-trust isolation runtime. | Planned sandbox provider for untrusted third-party scripts. |
+| Airlok | Zero-trust isolation runtime. | Planned sandbox provider for untrusted third-party scripts. |
 
 ---
 
@@ -155,4 +155,4 @@ The included `examples/summarize/` and `examples/doc_review/` demonstrate a sing
 ### 8.2 Release Milestones
 * **Milestone 1 — Spec, Linter & Python Local Runner:** manifest resolver with configurable roots, scoped run context with a local provider, `loomex check`, zero-boilerplate Python SDK, `mock_flow` test utilities, and the review example.
 * **Milestone 2 — Polyglot Runners & Tiered Sandboxes:** TypeScript/JS worker runner, embedded Lua Tier-0 coroutine sandbox, cron scheduler, and Tier-1 OS process isolation.
-* **Milestone 3 — Distributed & Zero-Trust Backends:** Official backend adapters for **octpex**, **Temporal**, and **AbloEx** (Tier-2 MicroVM sandboxing), plus `loomex pack` bundle packaging.
+* **Milestone 3 — Distributed & Zero-Trust Backends:** Official backend adapters for **octpex**, **Temporal**, and **Airlok** (Tier-2 MicroVM sandboxing), plus `loomex pack` bundle packaging.

@@ -2,6 +2,8 @@
 id = "doc-review"
 version = "1.0.0"
 description = "Iteratively evaluate and correct a document within a bounded retry limit."
+role = "document-orchestrator"
+capability_tags = ["document", "review", "editing", "bounded-loop"]
 
 [bindings]
 flow = "flows/doc_review.py"
@@ -14,3 +16,9 @@ max_rounds = 3
 
 [input.vars]
 text = { type = "string", minLength = 1, required = true, description = "Document text to evaluate and fix." }
+
+[output.vars]
+passed = { type = "boolean", required = true, description = "Whether the final text passed review." }
+rounds = { type = "integer", required = true, minimum = 1, description = "Review rounds executed." }
+text = { type = "string", required = true, description = "Reviewed document text." }
+history = { type = "array", required = true, description = "Review and editing history." }

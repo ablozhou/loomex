@@ -9,7 +9,7 @@ description = "Briefly describe this agent's role for routing and discovery."
 flow = "flows/example.py" # Optional: bound flow script (omit for prompt-only or stem match)
 
 [bindings.steps]
-step_one = "agents/example.agent.md#step_one" # Logical step -> file#heading
+step_one = "agents/example.skill.md#step_one" # Logical step -> file#heading
 
 [context]
 required = ["work_context"]         # Required context slots before entering flow

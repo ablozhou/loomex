@@ -2,7 +2,7 @@ from collections import deque
 from copy import deepcopy
 
 from .errors import LoomexError
-from .runtime import Runtime
+from .runtime import Loom
 
 
 class ReplayModel:
@@ -28,4 +28,4 @@ class ReplayModel:
 
 def mock_flow(project, replies, **options):
     """Build a local runtime with an inspectable replay model."""
-    return Runtime(project, ReplayModel(replies), **options)
+    return Loom(project, ReplayModel(replies), **options)

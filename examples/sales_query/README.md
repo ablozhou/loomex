@@ -3,6 +3,8 @@
 [简体中文](README_CN.md) · [All Examples](../README.md)
 
 Demonstrates retrieving **October 2026 company sales** using:
+
+The Agent also has a named prompt template at `agents/sales_query.skill.md`; its meta file supplies RAG tools, context, and input/output contracts.
 1. **Config-driven RAG Pipeline** (`mock_data/docs/*.md` -> `semantic_chunk` -> `SQLiteRetrievalProvider`, configured via `mock_data/system.json` `retrieval.provider = "sqlite_hybrid"` and `data_dir = "docs"`).
 2. **Progressive Retrieval** (`rag://query` with `detail="summary"` + `filters={"company": "acme"}`, followed by `rag://fetch`).
 3. **Temporal Facts & Preferences** (`company_facts` slot with `valid_from` / `valid_until`, plus `personal_preferences` slot).
@@ -18,7 +20,6 @@ python -m loomex run examples/sales_query -t
 
 ```sh
 pip install onnxruntime tokenizers numpy
-# Optional mirror: set HF_ENDPOINT=https://hf-mirror.com
 python examples/sales_query/scripts/onnx_embed.py download
 ```
 

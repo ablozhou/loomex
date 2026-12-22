@@ -2,9 +2,11 @@
 id = "critic"
 version = "1.0.0"
 description = "Evaluate document clarity and correctness."
+role = "document-reviewer"
+capability_tags = ["document", "review", "quality", "evaluation"]
 
 [bindings.steps]
-evaluate = "agents/doc_review.agent.md#evaluate"
+evaluate = "agents/critic/SKILL.md#instructions"
 
 [input.vars]
 text = { type = "string", minLength = 1, required = true, description = "Document text to evaluate." }

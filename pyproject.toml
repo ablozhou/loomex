@@ -11,6 +11,13 @@ license = {text = "Apache-2.0"}
 requires-python = ">=3.11"
 dependencies = ["PyYAML>=6", "jsonschema>=4.18"]
 
+[project.optional-dependencies]
+otel = [
+  "opentelemetry-api>=1.20",
+  "opentelemetry-sdk>=1.20",
+  "opentelemetry-exporter-otlp-proto-http>=1.20",
+]
+
 [project.scripts]
 loomex = "loomex.cli:main"
 

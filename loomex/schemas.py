@@ -60,6 +60,7 @@ META_SCHEMA = {
                 "version": {"type": "string"},
                 "description": {"type": "string"},
                 "role": {"type": "string"},
+                "capability_tags": _UNIQUE_NAMES,
             },
         },
         "bindings": {
@@ -102,6 +103,20 @@ META_SCHEMA = {
                 "output": {},
             },
         },
+    },
+}
+
+SKILL_LOOMEX_SCHEMA = {
+    "type": "object",
+    "additionalProperties": True,
+    "properties": {
+        "bindings": META_SCHEMA["properties"]["bindings"],
+        "security": META_SCHEMA["properties"]["security"],
+        "context": META_SCHEMA["properties"]["context"],
+        "params": META_SCHEMA["properties"]["params"],
+        "input": META_SCHEMA["properties"]["input"],
+        "output": META_SCHEMA["properties"]["output"],
+        "schemas": META_SCHEMA["properties"]["schemas"],
     },
 }
 
@@ -151,6 +166,73 @@ SYSTEM_SCHEMA = {
     "type": "object",
     "additionalProperties": True,
     "properties": {
+        "plugins": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name"],
+                "additionalProperties": False,
+                "properties": {
+                    "name": _NONEMPTY_STR,
+                    "enabled": {"type": "boolean"},
+                    "script": _NONEMPTY_STR,
+                    "config": {"type": "object"},
+                },
+            },
+        },
+        "telemetry": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "enabled": {"type": "boolean"},
+                "service_name": _NONEMPTY_STR,
+                "exporter": {"type": "string", "enum": ["otlp", "console"]},
+                "endpoint": _NONEMPTY_STR,
+            },
+        },
+        "depox": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "enabled": {"type": "boolean"},
+                "provider": {"type": "string", "enum": ["http", "script"]},
+                "url": _NONEMPTY_STR,
+                "register_path": _NONEMPTY_STR,
+                "unregister_path": _NONEMPTY_STR,
+                "register_method": _NONEMPTY_STR,
+                "unregister_method": _NONEMPTY_STR,
+                "namespace": _NONEMPTY_STR,
+                "token_env": _NONEMPTY_STR,
+                "timeout": {"type": "number", "minimum": 0.1},
+                "headers": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                },
+                "unregister": {"type": "boolean"},
+                "script": _NONEMPTY_STR,
+                "security": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "authentication": _NONEMPTY_STR,
+                        "issuer": _NONEMPTY_STR,
+                        "audience": _NONEMPTY_STR,
+                        "required_scopes": _UNIQUE_NAMES,
+                        "approval": _NONEMPTY_STR,
+                        "transport": _NONEMPTY_STR,
+                    },
+                },
+                "limits": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "max_calls": {"type": "integer", "minimum": 1},
+                        "max_call_depth": {"type": "integer", "minimum": 0},
+                        "timeout_seconds": {"type": "number", "minimum": 0.1},
+                    },
+                },
+            },
+        },
         "max_calls": {"type": "integer", "minimum": 1},
         "max_call_depth": {"type": "integer", "minimum": 0},
         "security_file": _NONEMPTY_STR,

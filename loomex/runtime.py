@@ -2,6 +2,8 @@
 
 import json
 import os
+import asyncio
+import inspect
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -23,6 +25,8 @@ from .loader import Project, TOKEN, read_config
 from .mcp import MCPServerClient
 from .models import ChatModel, FallbackModel
 from .schemas import SECURITY_SCHEMA, SYSTEM_SCHEMA, validate_config
+from .depox import HTTPDepoxRegistry, ScriptDepoxRegistry
+from .plugins import OpenTelemetryPlugin, PluginManager
 
 
 def json_value(value, code):
@@ -113,7 +117,7 @@ class Run:
 
 @dataclass
 class Frame:
-    runtime: object
+    loom: object
     run: Run
     agent: object
     depth: int
@@ -132,11 +136,11 @@ class FlowContext:
 
     def _dispatch(self, verb, **detail):
         frame = self._frame
-        frame.runtime.check_scope(frame.run)
+        frame.loom.check_scope(frame.run)
         if frame.run.remaining <= 0:
             raise LoomexError("budget_exceeded", "Execution engine call budget exhausted")
         frame.run.remaining -= 1
-        frame.runtime.log(frame, verb, **detail)
+        frame.loom.log(frame, verb, **detail)
         return frame
 
     async def ask(self, step, variables, schema=None, *, candidates=None):
@@ -164,62 +168,62 @@ class FlowContext:
         if candidates is not None:
             if schema is not None or not isinstance(candidates, (list, tuple)) or not all(isinstance(i, str) for i in candidates):
                 raise LoomexError("invalid_input", "Routing requires candidate IDs and owns its result schema")
-            available = frame.runtime.allowed(agent, "children").intersection(candidates)
+            available = frame.loom.allowed(agent, "children").intersection(candidates)
             if not available:
                 raise LoomexError("permission_denied", "No eligible candidate")
-            request["candidates"] = {i: frame.runtime.project.agents[i].description for i in sorted(available)}
+            request["candidates"] = {i: frame.loom.project.agents[i].description for i in sorted(available)}
             schema = route_schema(available)
         request["schema"] = deepcopy(schema)
-        response = await frame.runtime.model(request)
-        frame.runtime.check_scope(run)
+        response = await frame.loom.model(request)
+        frame.loom.check_scope(run)
         return validate(json_value(response, "invalid_output"), schema, "invalid_output")
 
     async def call(self, agent_id, inputs, schema=None):
         """Invoke an authorized child agent and return its validated JSON result."""
         frame = self._dispatch("call", target=agent_id)
-        if not isinstance(agent_id, str) or agent_id not in frame.runtime.allowed(frame.agent, "children"):
+        if not isinstance(agent_id, str) or agent_id not in frame.loom.allowed(frame.agent, "children"):
             raise LoomexError("permission_denied", f"Child unavailable: {agent_id}")
-        if frame.depth >= frame.runtime.max_call_depth:
+        if frame.depth >= frame.loom.max_call_depth:
             raise LoomexError("budget_exceeded", "Call depth exceeded")
-        result = await frame.runtime.invoke(frame.runtime.project.agents[agent_id], inputs, frame.run, frame.depth + 1)
+        result = await frame.loom.invoke(frame.loom.project.agents[agent_id], inputs, frame.run, frame.depth + 1)
         return validate(result, schema, "invalid_output")
 
     async def tool(self, uri, params):
         """Invoke an authorized system-registered async tool handler or configured MCP server tool."""
         frame = self._dispatch("tool", uri=uri)
-        if not isinstance(uri, str) or uri not in frame.runtime.allowed(frame.agent, "tools"):
+        if not isinstance(uri, str) or uri not in frame.loom.allowed(frame.agent, "tools"):
             raise LoomexError("permission_denied", f"Tool unavailable: {uri}")
         payload = as_object(params)
-        if uri in frame.runtime.tools:
-            value = await frame.runtime.tools[uri](payload)
+        if uri in frame.loom.tools:
+            value = await frame.loom.tools[uri](payload)
         elif uri.startswith("mcp://") and "/" in uri[6:]:
             server_name, tool_name = uri[6:].split("/", 1)
-            client = frame.runtime._mcp_clients.get(server_name)
+            client = frame.loom._mcp_clients.get(server_name)
             if client is None:
                 raise LoomexError("permission_denied", f"Tool unavailable: {uri}")
             value = await client.call_tool(tool_name, payload)
         else:
             raise LoomexError("permission_denied", f"Tool unavailable: {uri}")
-        frame.runtime.check_scope(frame.run)
+        frame.loom.check_scope(frame.run)
         return json_value(value, "invalid_output")
 
     async def approve(self, payload):
         """Await a boolean approval decision from the configured approval handler."""
         frame = self._dispatch("approve")
-        if frame.runtime.approval is None:
+        if frame.loom.approval is None:
             raise LoomexError("approval_unavailable", "No approval handler configured")
-        decision = await frame.runtime.approval(as_object(payload))
-        frame.runtime.check_scope(frame.run)
+        decision = await frame.loom.approval(as_object(payload))
+        frame.loom.check_scope(frame.run)
         if not isinstance(decision, bool):
             raise LoomexError("invalid_output", "Approval must return a boolean")
         return decision
 
 
-class Runtime:
+class Loom:
     """Execution engine running user agents with scoped context, grants, and budgets."""
 
     def __init__(self, project, model, *, security=None, context=None, tools=None, approval=None,
-                 mcp_servers=None, retrieval=None, observers=None, discovery=None,
+                 mcp_servers=None, retrieval=None, observers=None, discovery=None, depox=None, plugins=None,
                  max_calls=100, max_call_depth=12, trace=None):
         self.project = project if isinstance(project, Project) else Project(project)
         self.model = model
@@ -245,6 +249,10 @@ class Runtime:
             self.tools.setdefault("rag://fetch", _rag_fetch)
         self.observers = list(observers or [])
         self.discovery = discovery
+        self.depox = depox
+        self._depox_registered = set()
+        self._depox_lock = asyncio.Lock()
+        self.plugins = PluginManager(plugins)
         if max_calls < 1 or max_call_depth < 0:
             raise ValueError("Invalid execution limits")
         self.max_calls = max_calls
@@ -253,15 +261,40 @@ class Runtime:
 
     async def aclose(self):
         """Close any active MCP subprocesses and retrieval connections."""
+        await self.plugins.shutdown()
+        if self.depox is not None:
+            async with self._depox_lock:
+                for agent_id in sorted(self._depox_registered):
+                    agent = self.project.agents[agent_id]
+                    result = self.depox.unregister(agent)
+                    if inspect.isawaitable(result):
+                        await result
+                self._depox_registered.clear()
         for client in self._mcp_clients.values():
             await client.close()
         if self.retrieval is not None and hasattr(self.retrieval, "close"):
             self.retrieval.close()
 
+    async def register_agents(self):
+        """Register all project agents with the optional Depox registry."""
+        await self.plugins.start()
+        if self.depox is None:
+            return
+        async with self._depox_lock:
+            for agent_id in sorted(self.project.agents):
+                if agent_id in self._depox_registered:
+                    continue
+                agent = self.project.agents[agent_id]
+                result = self.depox.register(agent)
+                if inspect.isawaitable(result):
+                    await result
+                self._depox_registered.add(agent_id)
+
     @classmethod
     def from_config(cls, project, system_config=None, *, model=None, context=None, tools=None,
-                    approval=None, retrieval=None, observers=None, discovery=None, trace=None):
-        """Build a Runtime from a TOML, YAML, or JSON system configuration file or mapping."""
+                    approval=None, retrieval=None, observers=None, discovery=None, depox=None,
+                    plugins=None, trace=None):
+        """Build a Loom from a TOML, YAML, or JSON system configuration file or mapping."""
         if system_config is None:
             config = {}
         elif isinstance(system_config, (str, Path)):
@@ -359,16 +392,46 @@ class Runtime:
                     base_dir=base_dir,
                 )
         mcp_servers = config.get("mcp", {}).get("servers")
+        if depox is None:
+            depox_cfg = config.get("depox")
+            if depox_cfg and depox_cfg.get("enabled", False):
+                if depox_cfg.get("provider", "http") == "script":
+                    if not depox_cfg.get("script"):
+                        raise LoomexError("invalid_input", "Depox script provider requires script")
+                    adapter = load_entrypoint(depox_cfg["script"], base_dir=base_dir)
+                    adapter = adapter(depox_cfg) if callable(adapter) else adapter
+                    depox = ScriptDepoxRegistry(adapter)
+                else:
+                    depox = HTTPDepoxRegistry(depox_cfg)
+        if plugins is None:
+            plugins = []
+            telemetry_cfg = config.get("telemetry")
+            if telemetry_cfg and telemetry_cfg.get("enabled", False):
+                plugins.append(OpenTelemetryPlugin(telemetry_cfg))
+            for plugin_cfg in config.get("plugins", []):
+                if not plugin_cfg.get("enabled", True):
+                    continue
+                name = plugin_cfg["name"]
+                if name == "opentelemetry":
+                    plugins.append(OpenTelemetryPlugin(plugin_cfg.get("config", {})))
+                elif plugin_cfg.get("script"):
+                    factory = load_entrypoint(plugin_cfg["script"], base_dir=base_dir)
+                    plugin = factory(plugin_cfg.get("config", {})) if callable(factory) else factory
+                    plugins.append(plugin)
+                else:
+                    raise LoomexError("invalid_input", f"Unknown plugin: {name}")
         return cls(project, model, security=security, context=ctx, tools=tools,
                    approval=approval, mcp_servers=mcp_servers, retrieval=retrieval,
-                   observers=observers, discovery=discovery,
+                   observers=observers, discovery=discovery, depox=depox, plugins=plugins,
                    max_calls=config.get("max_calls", 100),
                    max_call_depth=config.get("max_call_depth", 12), trace=trace)
 
     def log(self, frame, event, **data):
+        payload = dict(event=event, agent=frame.agent.id, trace_id=frame.run.trace,
+                       depth=frame.depth, session_id=frame.run.session, **data)
         if self.trace:
-            self.trace(dict(event=event, agent=frame.agent.id, trace_id=frame.run.trace,
-                            depth=frame.depth, **data))
+            self.trace(payload)
+        self.plugins.event(payload)
 
     def check_scope(self, run):
         if not self.context.authorized(run.principal, run.scope):
@@ -380,10 +443,18 @@ class Runtime:
             raise LoomexError("invalid_input", "Principal must be a nonempty string")
         if agent_id not in self.project.agents:
             raise LoomexError("unknown_agent", str(agent_id))
+        await self.register_agents()
         if scope is None:
             scope = self.context.current(principal)
         now = datetime.now(timezone.utc).isoformat()
         run = Run(principal, scope, session or uuid4().hex, uuid4().hex, now, self.max_calls, {})
+        self.plugins.event({
+            "event": "run_start",
+            "trace_id": run.trace,
+            "session_id": run.session,
+            "agent": agent_id,
+            "depth": -1,
+        })
         self.check_scope(run)
         agent = self.project.agents[agent_id]
         slots = set()
@@ -401,17 +472,25 @@ class Runtime:
         try:
             result = await self.invoke(agent, inputs, run, 0)
         except Exception as exc:
-            for obs in self.observers:
-                await obs.on_run_complete({
-                    "agent_id": agent_id, "trace_id": run.trace, "session_id": run.session,
-                    "principal": principal, "scope": scope, "as_of": now, "status": "error", "error": str(exc),
-                })
-            raise
-        for obs in self.observers:
-            await obs.on_run_complete({
+            summary = {
                 "agent_id": agent_id, "trace_id": run.trace, "session_id": run.session,
-                "principal": principal, "scope": scope, "as_of": now, "status": "ok", "output": result,
-            })
+                "principal": principal, "scope": scope, "as_of": now,
+                "status": "error", "error": str(exc),
+            }
+            for obs in self.observers:
+                await obs.on_run_complete(summary)
+            await self.plugins.run_complete(summary)
+            self.plugins.event(dict(summary, event="run_error"))
+            raise
+        summary = {
+            "agent_id": agent_id, "trace_id": run.trace, "session_id": run.session,
+            "principal": principal, "scope": scope, "as_of": now,
+            "status": "ok", "output": result,
+        }
+        for obs in self.observers:
+            await obs.on_run_complete(summary)
+        await self.plugins.run_complete(summary)
+        self.plugins.event(dict(summary, event="run_complete"))
         return result
 
     def allowed(self, agent, kind):

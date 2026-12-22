@@ -2,9 +2,11 @@
 id = "summarize"
 version = "1.0.0"
 description = "Summarize a piece of text into a concise summary and keywords."
+role = "text-summarizer"
+capability_tags = ["text", "summarization", "keywords"]
 
 [bindings.steps]
-summarize = "agents/summarize.agent.md#summarize"
+summarize = "agents/summarize.skill.md#summarize"
 
 [input.vars]
 text = { type = "string", minLength = 1, required = true, description = "Source text to summarize." }

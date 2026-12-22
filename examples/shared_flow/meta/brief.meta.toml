@@ -1,15 +1,21 @@
 [agent]
 id = "brief"
 description = "Summarize text using the shared text flow."
+role = "text-transformer"
+capability_tags = ["text", "summary", "brief"]
 
 [bindings]
 flow = "flows/text_flow.py"
 
 [bindings.steps]
-process = "agents/text.agent.md#brief"
+process = "agents/text.skill.md#brief"
 
 [params]
 mode = "brief"
 
 [input.vars]
 text = { type = "string", minLength = 1, required = true, description = "Input text." }
+
+[output.vars]
+mode = { type = "string", required = true, description = "Selected text transformation mode." }
+result = { type = "string", required = true, description = "Transformed text." }

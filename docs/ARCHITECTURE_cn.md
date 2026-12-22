@@ -16,7 +16,7 @@ flowchart TD
     META["Agent 清单"] --> LOAD["解析绑定并检查"]
     MD["提示词片段"] --> LOAD
     CODE["流程源码"] --> LOAD
-    LOAD --> HOST["Loomex 主系统（Runtime）"]
+    LOAD --> HOST["Loomex 主系统（Loom）"]
     MEM["记忆与知识（事实/偏好）"] --> CTX["上下文与授权"]
     CTX --> HOST
     HOST --> MODEL["模型适配器"]
@@ -62,8 +62,8 @@ version = "1.0.0"
 flow = "flows/report.py"
 
 [bindings.steps]
-draft = "agents/report.agent.md#draft"
-polish = "shared/agents/style.agent.md#edit"
+draft = "agents/report.skill.md#draft"
+polish = "shared/agents/style.skill.md#edit"
 
 [context]
 required = ["work_context"]
@@ -167,6 +167,26 @@ Python 入口为 `async def run(flow, inputs)`，由主系统为每次运行显�
 
 ## 5. 隔离等级与部署权限
 
+### 5.1 Agent 安全与权限
+
+权限计算分为候选声明与部署策略两层：
+
+```text
+meta候选声明
+    ∩ 系统允许列表（存在时）
+    - 全局和Agent级拒绝列表
+    = 最终运行权限
+```
+
+`meta/*.meta.*`中的 `[security]`声明Agent希望使用的子Agent和工具，属于候选能力，
+不会授予实际权限。系统配置中的 `[security]`或 `security_file`定义部署策略：
+`default_policy = "allow"`信任候选声明并应用拒绝规则，`default_policy = "deny"`
+要求候选能力同时出现在允许列表中。
+
+系统配置不能被 Prompt、Skill或模型输出修改；meta也不能绕过系统拒绝规则或扩大
+manifest之外的能力。最终工具、子Agent和上下文授权使用本地安全策略和部署授权，
+并受作用域、预算、审批和隔离机制约束。
+
 资源根目录控制发现范围。写权限由部署身份、挂载和文件系统控制，并覆盖编辑器可用的 shell 或仓库工具。AI 草稿与进化候选放在已发布资源根目录之外，运行时只读已选版本。技能与提示词的演进遵循类 CI/CD 门控流程（`Capture → Reflect → Abstract → Evaluate → Approve → Publish`）：由授权发布者使用 `mock_flow` 回归评测候选版本后，再审批晋级；Agent 不能自行修改 `agent_security` 权限策略或线上正式清单。有效工具和子 Agent 权限由 `agent_security`（`default_policy` + `allow`/`deny`）与清单声明的交集控制。
 
 当前 Python 执行器使用主系统进程权限执行可信代码。可选超时限制 worker 的生命周期。以下隔离配置属于后续设计。
@@ -175,7 +195,7 @@ Python 入口为 `async def run(flow, inputs)`，由主系统为每次运行显�
 | :--- | :--- | :--- | :--- |
 | Tier 0（进程内） | Lua、QuickJS | 独立 VM，移除 OS、IO、FFI 库。 | I/O 只经执行引擎接口。 |
 | Tier 1（OS / Wasm） | Python、TypeScript | 清理凭据和环境变量，使用进程沙箱或 Wasmtime。 | 限定可读写路径，网络出站默认拒绝。 |
-| Tier 2（强隔离） | 不可信第三方包 | 只读临时容器或 Kata、Firecracker、AbloEx 等 MicroVM。 | 隔离网络，引擎与工具请求使用限定作用域的代理令牌。 |
+| Tier 2（强隔离） | 不可信第三方包 | 只读临时容器或 Kata、Firecracker、Airlok 等 MicroVM。 | 隔离网络，引擎与工具请求使用限定作用域的代理令牌。 |
 
 ---
 
@@ -239,8 +259,8 @@ class AgentDiscoverySPI(Protocol):
   * 将 meta 编译为 `ArmManifest`，映射能力标签、模型等级及升级边界。
   * 用 `NervousEnvelope` 和 NATS 总线派发 `call`，大负载通过 `sub://` 引用共享。
   * `tool` 可对接 Dynamic MCP Box，并接入 Octo-Brain 提供的工具。
-* **AbloEx 集成。**
-  * 计划将 Tier 2 脚本和高权限工具交给 AbloEx，支持逐跳令牌收缩、AST 检查和 MicroVM 隔离。
+* **Airlok 集成。**
+  * 计划将 Tier 2 脚本和高权限工具交给 Airlok，支持逐跳令牌收缩、AST 检查和 MicroVM 隔离。
 * **RAG 与知识引擎（内置 SQLite 混合检索 + LlamaIndex、RAGFlow、Graphiti）。**
   * **RAG 中间抽象层**：通过 `EmbeddingProviderSPI`（支持 `http` `/v1/embeddings` 或 `script` 本地 ONNX `bge-small-zh-v1.5` / `bge-m3`）、`semantic_chunk` / `ingest_directory`（按 `data_dir` 自动读取文档、语义切片并入库）与 `RetrievalProviderSPI` 将流程代码与底层检索技术解耦。只需修改 `system.toml` / `system.json` 配置，即可在零依赖内置 `SQLiteRetrievalProvider`（`sqlite_fts` / `sqlite_hybrid`，支持 FTS5 + 向量余弦 + RRF 混合检索）与外部 RAG 框架（**LlamaIndex**、**RAGFlow**、**LangChain**、**Haystack** 等）之间切换，统一暴露 `rag://query` 与 `rag://fetch` 工具并支持 `detail`（`reference` / `summary` / `full`）渐进式检索。
   * 通过 `KnowledgeProviderSPI` 与 `RunObserverSPI` 解耦底层存储，使时序知识图谱（**Graphiti**）、SQLite/KV 或独立多模态知识引擎负责事实、偏好与运行后经验提取，而不增加 Loomex 核心复杂度。
@@ -260,8 +280,26 @@ class AgentDiscoverySPI(Protocol):
 | `loomex/models.py`、`loomex/testing.py` | 模型适配、多模型回退、顺序回放和实际请求记录。 |
 | `loomex/cli.py`、`loomex/errors.py` | `check`（含 `--details`）、`vars`、`run`、JSON 诊断、错误码和可选的 worker 超时。 |
 | `templates/`、`examples/`、`tests/` | 可直接复制的配置模板、可运行示例（`summarize`、`doc_review`）及回归测试。 |
+| `meta/*.meta.*` | Loomex Agent执行绑定、安全声明、上下文、参数和 JSON Schema。 |
+| `flows/*.py` | 确定性 Agent编排及 `flow.ask` / `flow.call` / `flow.tool` 调用。 |
+| `agents/*.skill.md` | Loomex原生的命名提示词模板，可包含 metadata 和变量。 |
+| `agents/<agent-id>/SKILL.md` | 子 Agent或命名 Agent的 Skill元数据和指令。 |
+| `agents/<agent-id>/loomex.toml` | 标准 Skill到 Loomex的可选执行默认配置。 |
+| `agents/<agent-id>/{scripts,references,assets}/` | 可选 Skill资源；不会隐式执行脚本。 |
+
+Skill metadata仅用于描述，不授予能力或授权。工具、子 Agent、上下文、网络、模型和
+脚本声明只有在同名 meta清单及本地 `agent_security`策略中明确配置后才生效。
+匹配的 meta配置是运行时权威；缺失字段最多只能读取 Skill metadata作为默认值或发现提示。
+Prompt或 Skill文件不能自行提升权限。
+
+Skill演进可修改指令和描述性 metadata，但不能成为执行策略机制。已发布的 meta清单、
+系统安全策略和部署授权是确定性控制面，只有经过授权运维审批后才能变更并生效。
+
+`meta/`目录可以为空或不包含清单文件，但若在 `loomex.toml`中被列出，目录本身应存在。
+meta是运行身份、绑定和安全覆盖层，不是更高特权入口；meta也不能绕过本地
+`agent_security`或部署授权。
 
 ### 7.2 实施里程碑
 * **1. Python 本地核心。** 清单和提示词解析、上下文选择与组装、静态检查、SDK、回放测试和评审示例。
 * **2. 多语言与沙箱。** 计划实现 Lua Tier 0、TS/JS JSON-RPC worker、定时调度和 Tier 1 进程隔离。
-* **3. 分布式与高隔离。** 计划提供 octpex、Temporal、Tier 2 AbloEx 适配和 `loomex pack`。
+* **3. 分布式与高隔离。** 计划提供 octpex、Temporal、Tier 2 Airlok 适配和 `loomex pack`。

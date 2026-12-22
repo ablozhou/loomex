@@ -1,4 +1,6 @@
 from .errors import LoomexError
+from .depox import HTTPDepoxRegistry, ScriptDepoxRegistry
+from .plugins import OpenTelemetryPlugin, PluginManager
 from .knowledge import (
     HTTPEmbeddingProvider,
     LlamaIndexRetrievalProvider,
@@ -8,7 +10,7 @@ from .knowledge import (
     semantic_chunk,
 )
 from .loader import Project
-from .runtime import FlowContext, LocalContext, Runtime
+from .runtime import FlowContext, LocalContext, Loom
 
 __all__ = [
     "FlowContext",
@@ -16,8 +18,12 @@ __all__ = [
     "LlamaIndexRetrievalProvider",
     "LocalContext",
     "LoomexError",
+    "HTTPDepoxRegistry",
+    "ScriptDepoxRegistry",
+    "OpenTelemetryPlugin",
+    "PluginManager",
     "Project",
-    "Runtime",
+    "Loom",
     "SQLiteRetrievalProvider",
     "ScriptEmbeddingProvider",
     "ingest_directory",

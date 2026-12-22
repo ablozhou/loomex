@@ -15,9 +15,70 @@
   <a href="docs/DEVELOPMENT.md"><img src="https://img.shields.io/badge/Developer-Guide-purple.svg" alt="Developer Guide"></a>
 </p>
 
-loomex is a minimalist multi-agent orchestration framework. Unlike heavy frameworks such as ADK, LangGraph, CrewAI, MAF, and Temporal, it uses simple native code to orchestrate complex flows with a clean separation of roles: **engineers** write control flow in Python, TypeScript, JavaScript, or Lua; **ops** configure resources and permissions in TOML, YAML, or JSON (`meta`); and **prompt ops** maintain skill prompts in `.agent.md`.
+loomex is a minimalist multi-agent orchestration framework. Unlike heavy frameworks such as ADK, LangGraph, CrewAI, MAF, and Temporal, it uses simple native code to orchestrate complex flows with a clean separation of roles: **engineers** write control flow in Python, TypeScript, JavaScript, or Lua; **ops** configure resources and permissions in TOML, YAML, or JSON (`meta`); and **prompt ops** maintain skill prompts in `*.skill.md`.
 
-A single-step specialist needs only a meta file and a Markdown file, and the runtime can integrate with the distributed framework **octpex** and the security isolation framework **AbloEx**.
+### Core innovations
+
+- **Native control-flow orchestration:** Sequential execution, parallel tasks,
+  bounded loops, conditionals, retries, and sub-Agent calls are expressed directly in
+  Python, TypeScript, JavaScript, or Lua. This is more natural and maintainable than
+  framework-specific Agent types or graph wrappers for complex orchestration.
+- **Loomex Skill extension:** Standard Skill discovery metadata can be combined with
+  `*.skill.md` prompt templates, YAML metadata, `$variable` placeholders, named steps,
+  JSON output contracts, and Agent-specific execution bindings.
+- **Separated security and governance:** Prompts, Skill metadata, execution manifests,
+  system policy, and deployment authorization remain independent. This supports
+  enterprise team separation and avoids allowing prompt or Skill evolution to grant
+  undeclared tools or permissions.
+
+Skill files may evolve as part of an Agent lifecycle, but they cannot safely own
+execution bindings or permissions. `meta/*.meta.*`, `agent_security`, and system
+deployment policy must remain deterministic operator-controlled configuration.
+
+Loomex also discovers Loomex prompt templates in `agents/<agent-name>.skill.md` and
+standard or extended sub-Agent Skills in `agents/<agent-id>/SKILL.md`. A matching
+`.meta.toml` supplies Loomex-specific execution binding, security, context, and JSON
+Schema configuration. Loomex-native named prompt templates use `*.skill.md`; this
+extended format may contain YAML metadata and `$variable` placeholders.
+
+Metadata in `SKILL.md` or `*.skill.md` is for discovery and human review only. It does
+not grant tools, sub-agents, context, network access, or execution permissions.
+Authorization takes effect only when explicitly configured by matching `meta/*.meta.*`
+or local `agent_security` policy.
+
+### Directory separation
+
+| Path | Responsibility |
+| :--- | :--- |
+| `meta/` | Runtime identity, flow binding, context, JSON Schemas, and security declarations. It overrides descriptive Skill metadata and is the authoritative execution configuration. |
+| `agents/` | Prompt templates and reusable Agent Skills. `*.skill.md` supports Loomex variables and named steps; sub-Agent `SKILL.md` files support standard or Loomex-extended metadata. |
+| `flows/` | Deterministic orchestration written in native code. |
+| `mock_data/` | Recorded replies, requests, context fixtures, and example documents. |
+| `system.toml`, `system.yaml`, or `system.json` | Deployment configuration for models, MCP, RAG, limits, Depox, telemetry, and plugins. |
+
+The separation is intentional:
+
+- Meta belongs to operators and owns what is allowed to execute.
+- Agent Skill files belong to prompt authors and own instructions and discovery metadata.
+- Flow files belong to engineers and own deterministic control flow.
+- Skill metadata is descriptive and never grants tools or permissions by itself.
+- Effective sub-Agent and tool authorization comes from matching meta plus local
+  `agent_security` and deployment policy.
+
+#### Security summary
+
+Meta `[security]` declares candidate sub-Agent and tool capabilities. The system
+`security` policy or `security_file` is the deployment-level boundary. Effective
+permissions are:
+
+```text
+manifest declarations ∩ system allowlists - system/Agent deny rules
+```
+
+Examples may omit `security_file`; Loomex then uses `default_policy = "allow"` and
+manifest declarations are still restricted by deny rules.
+
+A single-step specialist needs only a meta file and a Markdown file, and the runtime can integrate with the distributed framework **octpex** and the security isolation framework **Airlok**.
 
 ## 1. Run the example
 
@@ -89,19 +150,19 @@ allowed_sub_agents = ["critic", "editor"]
 max_rounds = 3
 ```
 
-`loomex.toml` may name several directories for each of `paths.meta`, `paths.flows` and `paths.agents` (supporting `agents/skills/` for reusable skills). Explicit artifact paths are project-relative. Use TOML, YAML or JSON for the manifest. With unique same-stem files, bindings can be omitted. Output and input validation use `[input.vars]` / `[output.vars]` or `schemas.output` / `schemas.input`. Read parameters through `flow.params`. [Example files](examples) · [Config templates](templates)
+`loomex.toml` may name several directories for each of `paths.meta`, `paths.flows` and `paths.agents` (supporting `agents/<agent-id>/SKILL.md` for reusable skills). Explicit artifact paths are project-relative. Use TOML, YAML or JSON for the manifest. With unique same-stem files, bindings can be omitted. Output and input validation use `[input.vars]` / `[output.vars]` or `schemas.output` / `schemas.input`. Read parameters through `flow.params`. [Example files](examples) · [Config templates](templates)
 
 ## 4. Connect a model and your application
 
 To run against your model service, set `model_mode = "live"` (the default) and configure `active_models` and `[models.*]` in your system TOML/YAML/JSON file (or set `LOOMEX_MODEL_URL` and `LOOMEX_MODEL`), and set `LOOMEX_API_KEY` if bearer auth is used. To run offline with mock replies, set `model_mode = "mock"` and `replay_file = "replies.json"` (as in [mock_data/system.json](examples/doc_review/mock_data/system.json)). The adapter reads a JSON value from `choices[0].message.content`. Even plain text responses must be encoded as JSON strings. A custom async model callable can return a Python JSON-compatible value directly.
 
 ```python
-from loomex import Runtime
+from loomex import Loom
 
 
 async def handle_request(project, system_config_path, user_id, inputs):
-    runtime = Runtime.from_config(project, system_config_path)
-    return await runtime.run("doc-review", inputs, principal=user_id)
+    loom = Loom.from_config(project, system_config_path)
+    return await loom.run("doc-review", inputs, principal=user_id)
 ```
 
 The system reads the principal from its authenticated session. New runs rebuild context, even with the same session ID. Pass fresh task input to `run` and provide historical messages, summaries and retrieved material through the context provider so scope tags can be checked. CLI `--principal` and `--system` are trusted local operator inputs. [Mock system configuration](examples/doc_review/mock_data/system.json)
@@ -114,6 +175,6 @@ For RAG, configure `[embedding]` (`http` `/v1/embeddings` or `script` such as lo
 python -m unittest discover -s tests -v
 ```
 
-Use `loomex.testing.mock_flow` for an in-process replay and inspect `runtime.model.requests` for the rendered prompt, candidates and actual context. Configure `max_calls` and `max_call_depth` in the system config file. Set CLI `--timeout 30` to terminate a worker after 30 seconds, including pure Python computation. Use `--interactive` for terminal approvals. Errors have a stable code and CLI failures return a nonzero exit status.
+Use `loomex.testing.mock_flow` for an in-process replay and inspect `loom.model.requests` for the rendered prompt, candidates and actual context. Configure `max_calls` and `max_call_depth` in the system config file. Set CLI `--timeout 30` to terminate a worker after 30 seconds, including pure Python computation. Use `--interactive` for terminal approvals. Errors have a stable code and CLI failures return a nonzero exit status.
 
 Version 0.1 executes trusted local Python flows. The worker deadline is a process lifetime limit. Durable resume, untrusted-code isolation, native MCP transport, TypeScript/Lua runners and distributed backends including octpex are roadmap items.

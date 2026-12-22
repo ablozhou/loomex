@@ -1,0 +1,17 @@
+[bindings]
+entry_step = "instructions"
+steps = { instructions = "example.skill.md#instructions" }
+# flow = "flows/example.py"
+
+[context]
+required = []
+optional = []
+
+[security]
+allowed_sub_agents = []
+allowed_mcp_tools = []
+
+[params]
+
+[input.vars]
+text = { type = "string", minLength = 1, required = true, description = "Input text." }
